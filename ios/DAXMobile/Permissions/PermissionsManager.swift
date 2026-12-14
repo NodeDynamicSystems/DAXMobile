@@ -271,7 +271,7 @@ final class PermissionsManager: NSObject, ObservableObject {
         case .restricted: return .restricted
         case .denied: return .denied
         case .authorized: return .authorized
-        @unknown default: return .limited   // .limited (iOS 18) and future cases
+        default: return .limited   // .limited (iOS 18+) and any future cases
         }
     }
 

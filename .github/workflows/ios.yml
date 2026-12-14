@@ -35,6 +35,7 @@ jobs:
       - name: Build for the iOS simulator
         run: |
           set -o pipefail
+          mkdir -p build
           xcodebuild build \
             -project DAXMobile.xcodeproj \
             -scheme DAXMobile \
@@ -86,6 +87,7 @@ jobs:
       - name: Archive (cloud-managed signing)
         run: |
           set -o pipefail
+          mkdir -p build
           xcodebuild archive \
             -project DAXMobile.xcodeproj \
             -scheme DAXMobile \

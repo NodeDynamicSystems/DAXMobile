@@ -1,1 +1,77 @@
 # DAXMobile
+
+Private iPhone app and gateway for the DAX ecosystem: infrastructure monitoring (Proxmox, Uptime Kuma), alerts, and a self-hosted Llama assistant with on-device context.
+
+```
+iPhone (DAXMobile, SwiftUI)
+   │  HTTPS over Tailscale, Bearer token
+   ▼
+DAX gateway (FastAPI, Docker)
+   ├── Proxmox VE API (read-only token)
+   ├── Uptime Kuma /metrics + webhook
+   ├── Llama via OpenAI-compatible API (Ollama / llama.cpp)
+   └── ntfy (push alerts)
+```
+
+| Folder | What it is |
+|---|---|
+| `ios/` | The app. `project.yml` generates the Xcode project with XcodeGen, so no Mac is needed to edit it. |
+| `gateway/` | The backend the app talks to. Runs in Docker on Proxmox. |
+| `.github/workflows/ios.yml` | Builds the app on GitHub's macOS runners and uploads it to TestFlight. |
+
+## 1. Run the gateway
+
+On an LXC or VM with Docker and Tailscale:
+
+```sh
+git clone https://github.com/NodeDynamicSystems/DAXMobile.git && cd DAXMobile/gateway
+cp .env.example .env          # fill it in (see below)
+docker compose up -d --build
+tailscale serve --bg 8088     # HTTPS at https://<machine>.<tailnet>.ts.net
+```
+
+**Proxmox token (read-only).** In the Proxmox shell:
+
+```sh
+pveum user add dax@pve
+pveum acl modify / --users dax@pve --roles PVEAuditor
+pveum user token add dax@pve gateway --privsep 0
+```
+
+Put `dax@pve!gateway` in `PROXMOX_TOKEN_ID` and the printed secret in `PROXMOX_TOKEN_SECRET`.
+
+**Uptime Kuma.** Create an API key under *Settings → API Keys* for `KUMA_API_KEY`. Then add a notification under *Settings → Notifications → Webhook* with URL `https://<gateway>.<tailnet>.ts.net/webhooks/kuma?secret=<KUMA_WEBHOOK_SECRET>` (Kuma's host must be on the tailnet; otherwise set `BIND_ADDRESS` to a LAN address Kuma can reach and use `http://<that address>:8088/...`) and body *Preset – application/json*, and apply it to your monitors. Down/up events become alerts in the app and are pushed via ntfy.
+
+**Llama.** Point `LLM_BASE_URL` at Ollama (`http://<host>:11434/v1`) or llama.cpp's server (`http://<host>:8080/v1`), and set `LLM_MODEL` to a model with tool calling (Llama 3.1 or newer). Models without tool support still work; the gateway then injects a status snapshot instead.
+
+**Push alerts now.** Until the app has native push, install the ntfy iOS app and subscribe to the topic in `NTFY_URL`.
+
+## 2. Build the app (no Mac needed)
+
+Every push touching `ios/` compiles the app on GitHub's macOS runners (**Actions → iOS → Build**).
+
+To get it on your iPhone through TestFlight, set up once:
+
+1. **App Store Connect → Apps → +**: create an iOS app with bundle ID `com.nodedynamicsystems.daxmobile` (register it under *Certificates, Identifiers & Profiles → Identifiers* first if it isn't offered).
+2. **App Store Connect → Users and Access → Integrations → App Store Connect API**: create a team key with the **Admin** role (cloud signing needs it). Download the `.p8` file.
+3. In this repo, **Settings → Secrets and variables → Actions**:
+   - Variable `DAX_TEAM_ID`: your 10-character Team ID (developer.apple.com → Membership)
+   - Secret `ASC_KEY_ID`: the key ID
+   - Secret `ASC_ISSUER_ID`: the issuer ID shown above the keys list
+   - Secret `ASC_KEY_P8`: the full contents of the `.p8` file
+4. Run **Actions → iOS → Run workflow**. The build appears in TestFlight after Apple finishes processing (usually 5–15 minutes). Install the TestFlight app on your iPhone and add yourself as an internal tester.
+
+## 3. Pair the phone
+
+Open DAXMobile, unlock with Face ID, and enter the gateway address (e.g. `dax-gateway.tailnet.ts.net`) and `DAX_API_TOKEN`. The token is kept in the iPhone Keychain.
+
+## Status
+
+| Area | State |
+|---|---|
+| Face ID lock, pairing, Keychain token | Built |
+| Proxmox nodes and guests, Uptime Kuma monitors | Built |
+| Alerts (Kuma webhook → app + ntfy) | Built |
+| Ask DAX (Llama, read-only tools, location + calendar context) | Built |
+| Permissions & Privacy centre | Rebuilt from recovered code with iOS 17 APIs |
+| Native push (APNs), voice, Home Assistant, VPN, HealthKit/HomeKit | Next |

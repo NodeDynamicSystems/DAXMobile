@@ -70,14 +70,54 @@ TOOLS: list[dict] = [
     },
 ]
 
+HOME_TOOLS: list[dict] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "list_home_devices",
+            "description": "Home Assistant devices with their current state: lights, switches, fans, covers, locks, "
+                           "climate, scenes, scripts, and sensors (temperature, humidity, power, doors, windows, motion). "
+                           "Use it to find entity_ids before controlling anything.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "area": {"type": "string", "description": "Only this room or area, e.g. 'Kitchen'."},
+                    "domain": {"type": "string", "description": "Only this kind, e.g. light, lock, climate, binary_sensor."},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "control_home_device",
+            "description": "Ask to change a Home Assistant device. Nothing happens until the owner taps Confirm in the "
+                           "app, so after calling this, tell them what is waiting for confirmation. Actions: "
+                           "light/switch/fan/input_boolean: turn_on, turn_off, toggle (light turn_on takes value = "
+                           "brightness 1-100); cover: open, close, stop; lock: lock, unlock; climate: set_temperature "
+                           "(value = degrees), turn_on, turn_off; scene: activate; script: run.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "entity_id": {"type": "string"},
+                    "action": {"type": "string"},
+                    "value": {"type": "number"},
+                },
+                "required": ["entity_id", "action"],
+            },
+        },
+    },
+]
+
 ToolImpl = Callable[[dict], Awaitable[Any]]
 
 
 class Assistant:
-    def __init__(self, settings: Settings, tools: dict[str, ToolImpl]):
+    def __init__(self, settings: Settings, tools: dict[str, ToolImpl], specs: list[dict] | None = None):
         self.settings = settings
         self.enabled = settings.llm_enabled
         self._tools = tools
+        self._specs = specs if specs is not None else TOOLS
         self._tools_supported = True
         self._http = httpx.AsyncClient(
             base_url=settings.llm_base_url,
@@ -150,7 +190,7 @@ class Assistant:
     async def _complete(self, messages: list[dict], with_tools: bool) -> dict:
         body: dict[str, Any] = {"model": self.settings.llm_model, "messages": messages, "temperature": 0.3}
         if with_tools:
-            body["tools"] = TOOLS
+            body["tools"] = self._specs
         r = await self._http.post("/chat/completions", json=body)
         if r.status_code == 400 and with_tools and "tool" in r.text.lower():
             raise ToolsUnsupported(r.text)
@@ -178,7 +218,9 @@ class Assistant:
             "You run entirely on their own servers. Be concise and direct; this is shown on a phone.",
             "Use the tools to check live infrastructure data instead of guessing. Never invent numbers.",
             "Convert bytes to GB and CPU fractions to percentages when you report them.",
-            "You can only read infrastructure state for now; you cannot start, stop or change anything.",
+            "You can read infrastructure state but cannot start, stop or change servers.",
+            "You can control Home Assistant devices with control_home_device, but every change waits for the owner "
+            "to tap Confirm. Never claim a device changed until they confirm; say it is waiting for confirmation.",
             "",
             f"Current time: {context.get('now', 'unknown')} ({context.get('timezone', 'unknown')}).",
         ]

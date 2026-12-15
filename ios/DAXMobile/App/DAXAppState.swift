@@ -19,8 +19,16 @@ final class DAXAppState: ObservableObject {
     @Published var connectionError: String?
     @Published var isRefreshing = false
 
+    // Home Assistant
+    @Published var home: HomeResponse?
+    @Published var homeError: String?
+    @Published var busyEntities: Set<String> = []
+
     // Ask DAX
     @Published var chat: [ChatMessage] = []
+    @Published var actionStatus: [String: ActionStatus] = [:]
+
+    enum ActionStatus: Equatable { case working, done, cancelled, failed(String) }
     @Published var isSending = false
     @Published var chatError: String?
 
@@ -46,6 +54,7 @@ final class DAXAppState: ObservableObject {
         monitors = DemoMode.monitors
         alerts = DemoMode.alerts
         chat = DemoMode.chat
+        home = DemoMode.home
         lastRefresh = Date()
     }
 
@@ -72,7 +81,7 @@ final class DAXAppState: ObservableObject {
         DAXServerConfig.clear()
         config = nil
         client = nil
-        summary = nil; nodes = []; guests = []; monitors = []; alerts = []; chat = []
+        summary = nil; nodes = []; guests = []; monitors = []; alerts = []; chat = []; home = nil
         gatewayHealth = nil; lastRefresh = nil; connectionError = nil
     }
 
@@ -108,6 +117,7 @@ final class DAXAppState: ObservableObject {
         async let nodesTask = client.nodes()
         async let monitorsTask = client.monitors()
         async let alertsTask = client.alerts()
+        async let homeTask = client.home()
 
         var errors: [String] = []
         do { gatewayHealth = try await healthTask } catch { errors.append(error.localizedDescription) }
@@ -119,6 +129,16 @@ final class DAXAppState: ObservableObject {
         } catch { errors.append(error.localizedDescription) }
         do { monitors = try await monitorsTask.monitors.sorted(by: monitorOrder) } catch { errors.append(error.localizedDescription) }
         do { alerts = try await alertsTask.alerts.sorted { $0.createdAt > $1.createdAt } } catch { errors.append(error.localizedDescription) }
+
+        do {
+            home = try await homeTask
+            homeError = nil
+        } catch DAXAPIError.badStatus(404, _) {
+            home = nil          // Home Assistant isn't configured on the gateway
+            homeError = nil
+        } catch {
+            homeError = error.localizedDescription
+        }
 
         connectionError = errors.first
         if errors.count < 5 { lastRefresh = Date() }
@@ -149,6 +169,81 @@ final class DAXAppState: ObservableObject {
         }
     }
 
+    // MARK: Home Assistant
+
+    static let sensitiveActions: Set<String> = ["lock.unlock", "cover.open"]
+
+    /// A direct tap on a device tile. Unlocking and opening ask for Face ID first.
+    func perform(_ entity: HomeEntity, action: String, value: Double? = nil) async {
+        if Self.sensitiveActions.contains("\(entity.domain).\(action)") {
+            guard case .success = await BiometricAuth.authenticate(reason: "\(action.capitalized) \(entity.name)") else { return }
+        }
+        busyEntities.insert(entity.entityId)
+        defer { busyEntities.remove(entity.entityId) }
+
+        if DemoMode.isOn {
+            applyLocally(entity, action: action, value: value)
+            return
+        }
+        guard let client else { return }
+        do {
+            let response = try await client.homeAction(entityId: entity.entityId, action: action, value: value)
+            if let updated = response.entity { replace(updated) }
+        } catch {
+            homeError = error.localizedDescription
+        }
+    }
+
+    func confirm(_ pending: PendingAction) async {
+        if pending.requiresBiometrics {
+            guard case .success = await BiometricAuth.authenticate(reason: pending.description) else { return }
+        }
+        actionStatus[pending.id] = .working
+        if DemoMode.isOn {
+            if let entity = home?.entities.first(where: { $0.entityId == pending.entityId }) {
+                applyLocally(entity, action: pending.action, value: pending.value)
+            }
+            actionStatus[pending.id] = .done
+            return
+        }
+        guard let client else { return }
+        do {
+            let response = try await client.confirm(pending)
+            if let updated = response.entity { replace(updated) }
+            actionStatus[pending.id] = .done
+        } catch {
+            actionStatus[pending.id] = .failed(error.localizedDescription)
+        }
+    }
+
+    func cancel(_ pending: PendingAction) async {
+        actionStatus[pending.id] = .cancelled
+        if !DemoMode.isOn { try? await client?.cancel(pending) }
+    }
+
+    private func replace(_ entity: HomeEntity) {
+        guard let current = home else { return }
+        let entities = current.entities.map { $0.entityId == entity.entityId ? entity : $0 }
+        home = HomeResponse(areas: current.areas, entities: entities)
+    }
+
+    private func applyLocally(_ entity: HomeEntity, action: String, value: Double?) {
+        var e = entity
+        switch action {
+        case "turn_on": e.state = entity.domain == "climate" ? "heat" : "on"
+            if let value { e.brightnessPct = Int(value) }
+        case "turn_off": e.state = "off"
+        case "toggle": e.state = entity.isOn ? "off" : "on"
+        case "lock": e.state = "locked"
+        case "unlock": e.state = "unlocked"
+        case "open": e.state = "open"
+        case "close": e.state = "closed"
+        case "set_temperature": e.targetTemperature = value
+        default: break
+        }
+        replace(e)
+    }
+
     // MARK: Ask DAX
 
     func send(_ text: String) async {
@@ -168,7 +263,8 @@ final class DAXAppState: ObservableObject {
             // Keep the request small: the last 20 turns are plenty of history.
             let history = Array(chat.suffix(20))
             let response = try await client.chat(messages: history, context: context)
-            chat.append(ChatMessage(role: "assistant", content: response.reply, toolsUsed: response.toolsUsed))
+            chat.append(ChatMessage(role: "assistant", content: response.reply, toolsUsed: response.toolsUsed,
+                                    pendingActions: response.pendingActions ?? []))
         } catch {
             chatError = error.localizedDescription
         }

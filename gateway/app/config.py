@@ -27,6 +27,9 @@ class Settings:
     ntfy_token: str
     data_dir: str
     assistant_name: str
+    ha_url: str
+    ha_token: str
+    ha_verify_tls: bool
 
     @property
     def proxmox_enabled(self) -> bool:
@@ -61,4 +64,7 @@ def load() -> Settings:
         ntfy_token=os.getenv("NTFY_TOKEN", ""),
         data_dir=os.getenv("DATA_DIR", "/data"),
         assistant_name=os.getenv("ASSISTANT_NAME", "DAX"),
+        ha_url=os.getenv("HA_URL", "").rstrip("/"),
+        ha_token=os.getenv("HA_TOKEN", ""),
+        ha_verify_tls=_bool("HA_VERIFY_TLS", True),
     )

@@ -37,6 +37,8 @@ struct HomeView: View {
 
                 intelligenceCard
 
+                if let home = app.home { HouseSummaryCard(home: home) }
+
                 if !problemMonitors.isEmpty {
                     SectionHeader("Services needing attention")
                     ForEach(problemMonitors) { MonitorRow(monitor: $0) }
@@ -59,7 +61,12 @@ struct HomeView: View {
         .navigationTitle("DAX")
         .refreshable { await app.refresh() }
         .toolbar {
-            if app.isRefreshing { ProgressView() }
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink { SettingsView() } label: { Image(systemName: "gearshape") }
+            }
+            if app.isRefreshing {
+                ToolbarItem(placement: .topBarLeading) { ProgressView() }
+            }
         }
     }
 
@@ -77,6 +84,9 @@ struct HomeView: View {
                     StatusDot(label: "LLM", ok: health?.llm)
                     StatusDot(label: "Proxmox", ok: health?.proxmox)
                     StatusDot(label: "Kuma", ok: health?.kuma)
+                    if health?.homeAssistant != nil {
+                        StatusDot(label: "HA", ok: health?.homeAssistant)
+                    }
                 }
             }
             Spacer()
@@ -173,5 +183,51 @@ struct MonitorRow: View {
         }
         .padding(12)
         .background(DAXTheme.card, in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+
+/// At-a-glance house status on the Overview.
+struct HouseSummaryCard: View {
+    let home: HomeResponse
+
+    private var lightsOn: Int { home.entities.filter { $0.domain == "light" && $0.isOn }.count }
+    private var openings: [HomeEntity] {
+        home.entities.filter {
+            ($0.domain == "binary_sensor" && ["door", "window", "garage_door", "opening"].contains($0.deviceClass ?? "") && $0.state == "on")
+            || ($0.domain == "cover" && $0.isOn)
+        }
+    }
+    private var unlocked: [HomeEntity] { home.entities.filter { $0.domain == "lock" && $0.state != "locked" } }
+    private var thermostat: HomeEntity? { home.entities.first { $0.domain == "climate" } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("House", systemImage: "house.fill").font(.headline)
+            HStack(spacing: 0) {
+                metric("\(lightsOn)", "lights on", "lightbulb.fill", lightsOn > 0 ? .yellow : .secondary)
+                metric("\(openings.count)", "open", "door.left.hand.open",
+                       openings.isEmpty ? .secondary : .orange)
+                metric("\(unlocked.count)", "unlocked", "lock.open.fill", unlocked.isEmpty ? .secondary : .orange)
+                if let t = thermostat, let current = t.currentTemperature {
+                    metric(String(format: "%.1f°", current), "inside", "thermometer.medium", .secondary)
+                }
+            }
+            if !openings.isEmpty || !unlocked.isEmpty {
+                Text((unlocked + openings).map(\.name).joined(separator: ", "))
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
+        .padding()
+        .background(DAXTheme.card, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func metric(_ value: String, _ label: String, _ icon: String, _ color: Color) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon).foregroundStyle(color)
+            Text(value).font(.title3.weight(.semibold)).monospacedDigit()
+            Text(label).font(.caption2).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
     }
 }

@@ -39,14 +39,15 @@ shot() {
 xcrun simctl launch "$UDID" "$BUNDLE_ID" -DAXDemo YES > /dev/null; sleep 8
 
 shot 01-lock        -DAXScreen lock
-shot 02-home        -DAXTab 0
-shot 03-nodes       -DAXTab 1
-shot 04-services    -DAXTab 1 -DAXScreen services
-shot 05-ask-dax     -DAXTab 2
-shot 06-alerts      -DAXTab 3
-shot 07-settings    -DAXTab 4
-shot 08-permissions -DAXScreen permissions
-shot 09-pairing     -DAXScreen pairing
+shot 02-overview    -DAXTab 0
+shot 03-house       -DAXTab 1
+shot 04-nodes       -DAXTab 2
+shot 05-services    -DAXTab 2 -DAXScreen services
+shot 06-ask-dax     -DAXTab 3
+shot 07-alerts      -DAXTab 4
+shot 08-settings    -DAXScreen settings
+shot 09-permissions -DAXScreen permissions
+shot 10-pairing     -DAXScreen pairing
 
 xcrun simctl shutdown "$UDID" || true
 xcrun simctl delete "$UDID" || true

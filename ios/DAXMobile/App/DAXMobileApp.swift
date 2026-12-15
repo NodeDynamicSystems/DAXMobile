@@ -42,6 +42,8 @@ struct RootView: View {
         Group {
             if DemoMode.screen == "permissions" {
                 NavigationStack { DeviceDataAccessView(permissions: app.permissions) }
+            } else if DemoMode.screen == "settings" {
+                NavigationStack { SettingsView() }
             } else if !app.isUnlocked {
                 LockView()
             } else if !app.isPaired {
@@ -62,20 +64,20 @@ struct MainTabView: View {
     var body: some View {
         TabView(selection: $selection) {
             NavigationStack { HomeView() }
-                .tabItem { Label("Home", systemImage: "house.fill") }
+                .tabItem { Label("Overview", systemImage: "square.grid.2x2.fill") }
                 .tag(0)
+            NavigationStack { HouseView() }
+                .tabItem { Label("House", systemImage: "house.fill") }
+                .tag(1)
             NavigationStack { NodesView() }
                 .tabItem { Label("Nodes", systemImage: "server.rack") }
-                .tag(1)
+                .tag(2)
             NavigationStack { AskDAXView() }
                 .tabItem { Label("Ask DAX", systemImage: "bubble.left.and.text.bubble.right.fill") }
-                .tag(2)
+                .tag(3)
             NavigationStack { AlertsView() }
                 .tabItem { Label("Alerts", systemImage: "bell.badge.fill") }
                 .badge(app.activeAlerts.count)
-                .tag(3)
-            NavigationStack { SettingsView() }
-                .tabItem { Label("Settings", systemImage: "gearshape.fill") }
                 .tag(4)
         }
         .task {

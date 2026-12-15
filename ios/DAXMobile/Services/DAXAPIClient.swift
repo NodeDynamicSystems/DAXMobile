@@ -51,6 +51,26 @@ final class DAXAPIClient {
         let _: EmptyResponse = try await send("POST", "/api/alerts/\(alertID)/ack", body: Optional<String>.none)
     }
 
+    func home() async throws -> HomeResponse { try await get("/api/home") }
+
+    func homeAction(entityId: String, action: String, value: Double? = nil) async throws -> HomeActionResponse {
+        try await send("POST", "/api/home/action", body: HomeActionRequest(entityId: entityId, action: action, value: value))
+    }
+
+    func confirm(_ pending: PendingAction) async throws -> HomeActionResponse {
+        try await send("POST", "/api/actions/\(pending.id)/confirm", body: Optional<String>.none)
+    }
+
+    func cancel(_ pending: PendingAction) async throws {
+        let _: EmptyResponse = try await send("POST", "/api/actions/\(pending.id)/cancel", body: Optional<String>.none)
+    }
+
+    private struct HomeActionRequest: Encodable {
+        let entityId: String
+        let action: String
+        let value: Double?
+    }
+
     func chat(messages: [ChatMessage], context: DeviceContext) async throws -> ChatResponse {
         try await send("POST", "/api/chat", body: ChatRequest(messages: messages, context: context), timeout: 170)
     }

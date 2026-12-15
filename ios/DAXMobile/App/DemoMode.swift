@@ -5,8 +5,8 @@ import Foundation
 /// normal tap on the Home Screen never passes.
 ///
 ///   -DAXDemo                 turn demo mode on
-///   -DAXTab <0...4>          open a tab (Home, Nodes, Ask DAX, Alerts, Settings)
-///   -DAXScreen <name>        lock | pairing | permissions | services
+///   -DAXTab <0...4>          open a tab (Overview, House, Nodes, Ask DAX, Alerts)
+///   -DAXScreen <name>        lock | pairing | permissions | settings | services
 enum DemoMode {
     static let isOn = ProcessInfo.processInfo.arguments.contains("-DAXDemo")
     static var tab: Int { UserDefaults.standard.integer(forKey: "DAXTab") }
@@ -17,7 +17,7 @@ enum DemoMode {
 
     static let config = DAXServerConfig(baseURL: URL(string: "https://dax-gateway.tailnet.ts.net")!, token: "demo")
 
-    static let health = GatewayHealth(status: "ok", version: "0.1.0", llm: true, proxmox: true, kuma: true)
+    static let health = GatewayHealth(status: "ok", version: "0.2.0", llm: true, proxmox: true, kuma: true, homeAssistant: true)
 
     static let nodes: [ProxmoxNode] = [
         ProxmoxNode(name: "pve-r720", status: "online", cpu: 0.07, memUsed: 41 * gib, memTotal: 128 * gib,
@@ -87,7 +87,51 @@ enum DemoMode {
 
             Your 13:00 slot is free if you want to restart Frigate before you leave.
             """, toolsUsed: []),
+        ChatMessage(role: "user", content: "Turn off the kitchen lights and close the garage"),
+        ChatMessage(role: "assistant", content: "Two changes are waiting for you to confirm:",
+                    toolsUsed: ["list_home_devices", "control_home_device"],
+                    pendingActions: [
+                        PendingAction(id: "p1", entityId: "light.kitchen", action: "turn_off", value: nil,
+                                      description: "Turn off Kitchen Lights", requiresBiometrics: false),
+                        PendingAction(id: "p2", entityId: "cover.garage_door", action: "close", value: nil,
+                                      description: "Close Garage Door", requiresBiometrics: false),
+                    ]),
     ]
+
+    static let home = HomeResponse(
+        areas: ["Living Room", "Kitchen", "Bedroom", "Garage", "Outside"].map {
+            HomeArea(id: $0.lowercased().replacingOccurrences(of: " ", with: "_"), name: $0)
+        },
+        entities: [
+            ha("light.living_room_lamps", "light", "Lamps", "on", "Living Room", brightness: 60),
+            ha("light.living_room_ceiling", "light", "Ceiling", "off", "Living Room"),
+            ha("scene.movie_night", "scene", "Movie Night", "unknown", "Living Room"),
+            ha("sensor.living_room_temperature", "sensor", "Temperature", "21.4", "Living Room", deviceClass: "temperature", unit: "°C"),
+            ha("climate.main_floor", "climate", "Thermostat", "heat", "Living Room", current: 21.4, target: 21.5, hvacAction: "heating"),
+            ha("light.kitchen", "light", "Kitchen Lights", "on", "Kitchen", brightness: 100),
+            ha("light.kitchen_under_cabinet", "light", "Under Cabinet", "off", "Kitchen"),
+            ha("switch.coffee_maker", "switch", "Coffee Maker", "off", "Kitchen"),
+            ha("binary_sensor.kitchen_window", "binary_sensor", "Window", "on", "Kitchen", deviceClass: "window"),
+            ha("light.bedroom", "light", "Bedside", "off", "Bedroom"),
+            ha("fan.bedroom", "fan", "Ceiling Fan", "on", "Bedroom"),
+            ha("sensor.bedroom_humidity", "sensor", "Humidity", "41", "Bedroom", deviceClass: "humidity", unit: "%"),
+            ha("cover.garage_door", "cover", "Garage Door", "closed", "Garage", deviceClass: "garage"),
+            ha("switch.server_rack_fan", "switch", "Rack Fan", "on", "Garage"),
+            ha("sensor.rack_power", "sensor", "Rack Power", "412", "Garage", deviceClass: "power", unit: "W"),
+            ha("lock.front_door", "lock", "Front Door", "locked", "Outside"),
+            ha("binary_sensor.back_door", "binary_sensor", "Back Door", "off", "Outside", deviceClass: "door"),
+            ha("binary_sensor.driveway_motion", "binary_sensor", "Driveway Motion", "off", "Outside", deviceClass: "motion"),
+            ha("light.porch", "light", "Porch Light", "on", "Outside", brightness: 40),
+        ]
+    )
+
+    private static func ha(_ id: String, _ domain: String, _ name: String, _ state: String, _ area: String,
+                           deviceClass: String? = nil, unit: String? = nil, brightness: Int? = nil,
+                           current: Double? = nil, target: Double? = nil, hvacAction: String? = nil) -> HomeEntity {
+        HomeEntity(entityId: id, domain: domain, name: name, state: state, area: area, deviceClass: deviceClass,
+                   unit: unit, brightnessPct: brightness, currentTemperature: current, targetTemperature: target,
+                   hvacAction: hvacAction, lastChanged: Date().addingTimeInterval(-3600))
+    }
 
     static func reply(to text: String) -> ChatMessage {
         ChatMessage(role: "assistant",

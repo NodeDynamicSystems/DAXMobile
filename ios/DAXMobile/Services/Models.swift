@@ -9,6 +9,7 @@ struct GatewayHealth: Decodable {
     let llm: Bool
     let proxmox: Bool
     let kuma: Bool
+    var homeAssistant: Bool? = nil
 }
 
 struct Summary: Decodable {
@@ -90,6 +91,7 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     let role: String         // "user" or "assistant"
     let content: String
     var toolsUsed: [String] = []
+    var pendingActions: [PendingAction] = []
 
     enum CodingKeys: String, CodingKey { case role, content }
 }
@@ -102,6 +104,61 @@ struct ChatRequest: Encodable {
 struct ChatResponse: Decodable {
     let reply: String
     let toolsUsed: [String]
+    var pendingActions: [PendingAction]? = nil
+}
+
+/// A device change Ask DAX proposed. Nothing happens until it's confirmed.
+struct PendingAction: Codable, Identifiable, Hashable {
+    let id: String
+    let entityId: String
+    let action: String
+    let value: Double?
+    let description: String
+    let requiresBiometrics: Bool
+}
+
+// MARK: - Home Assistant
+
+struct HomeArea: Decodable, Identifiable, Hashable {
+    let id: String
+    let name: String
+}
+
+struct HomeEntity: Decodable, Identifiable, Hashable {
+    var id: String { entityId }
+    let entityId: String
+    let domain: String
+    let name: String
+    var state: String
+    let area: String?
+    let deviceClass: String?
+    let unit: String?
+    var brightnessPct: Int?
+    let currentTemperature: Double?
+    var targetTemperature: Double?
+    let hvacAction: String?
+    let lastChanged: Date?
+
+    var isOn: Bool {
+        switch domain {
+        case "lock": return state == "unlocked" || state == "open"
+        case "cover": return state == "open" || state == "opening"
+        case "climate": return state != "off"
+        default: return state == "on"
+        }
+    }
+
+    var isUnavailable: Bool { state == "unavailable" || state == "unknown" && domain != "scene" && domain != "script" }
+}
+
+struct HomeResponse: Decodable {
+    let areas: [HomeArea]
+    let entities: [HomeEntity]
+}
+
+struct HomeActionResponse: Decodable {
+    let ok: Bool
+    let entity: HomeEntity?
 }
 
 struct DeviceContext: Encodable {

@@ -10,6 +10,7 @@ struct AskDAXView: View {
         "Which VMs are using the most memory?",
         "What's on my calendar today?",
         "Give me a morning briefing",
+        "Turn off all the lights",
     ]
 
     var body: some View {
@@ -112,12 +113,76 @@ struct MessageBubble: View {
                     .background(isUser ? DAXTheme.accent.opacity(0.85) : DAXTheme.card,
                                 in: RoundedRectangle(cornerRadius: 16))
                     .foregroundStyle(isUser ? Color.black : Color.primary)
+                ForEach(message.pendingActions) { pending in
+                    PendingActionCard(pending: pending)
+                }
                 if !message.toolsUsed.isEmpty {
                     Text("Checked: " + message.toolsUsed.joined(separator: ", "))
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
             if !isUser { Spacer(minLength: 40) }
+        }
+    }
+}
+
+
+/// A device change proposed by Ask DAX, with Confirm and Cancel.
+struct PendingActionCard: View {
+    @EnvironmentObject var app: DAXAppState
+    let pending: PendingAction
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).foregroundStyle(color).font(.title3)
+            Text(pending.description).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
+            controls
+        }
+        .padding(12)
+        .background(DAXTheme.card, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(color.opacity(0.5), lineWidth: 1))
+    }
+
+    @ViewBuilder
+    private var controls: some View {
+        switch app.actionStatus[pending.id] {
+        case nil:
+            Button("Cancel") { Task { await app.cancel(pending) } }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            Button {
+                Task { await app.confirm(pending) }
+            } label: {
+                Label("Confirm", systemImage: pending.requiresBiometrics ? "faceid" : "checkmark")
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        case .working?:
+            ProgressView()
+        case .done?:
+            Text("Done").font(.caption.bold()).foregroundStyle(.green)
+        case .cancelled?:
+            Text("Cancelled").font(.caption).foregroundStyle(.secondary)
+        case .failed(let message)?:
+            Text(message).font(.caption).foregroundStyle(.red).lineLimit(2)
+        }
+    }
+
+    private var icon: String {
+        switch app.actionStatus[pending.id] {
+        case .done?: return "checkmark.circle.fill"
+        case .cancelled?: return "xmark.circle"
+        case .failed?: return "exclamationmark.triangle.fill"
+        default: return "hand.tap.fill"
+        }
+    }
+
+    private var color: Color {
+        switch app.actionStatus[pending.id] {
+        case .done?: return .green
+        case .cancelled?: return .gray
+        case .failed?: return .red
+        default: return DAXTheme.accent
         }
     }
 }

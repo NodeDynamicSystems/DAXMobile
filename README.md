@@ -9,6 +9,7 @@ iPhone (DAXMobile, SwiftUI)
 DAX gateway (FastAPI, Docker)
    ├── Proxmox VE API (read-only token)
    ├── Uptime Kuma /metrics + webhook
+   ├── Home Assistant REST API (long-lived token)
    ├── Llama via OpenAI-compatible API (Ollama / llama.cpp)
    └── ntfy (push alerts)
 ```
@@ -44,6 +45,8 @@ Put `dax@pve!gateway` in `PROXMOX_TOKEN_ID` and the printed secret in `PROXMOX_T
 
 **Llama.** Point `LLM_BASE_URL` at Ollama (`http://<host>:11434/v1`) or llama.cpp's server (`http://<host>:8080/v1`), and set `LLM_MODEL` to a model with tool calling (Llama 3.1 or newer). Models without tool support still work; the gateway then injects a status snapshot instead.
 
+**Home Assistant.** In HA, open your profile → *Security* → *Long-lived access tokens* → *Create token*. Put it in `HA_TOKEN`, and HA's address as the gateway sees it (e.g. `http://192.168.1.50:8123`) in `HA_URL`. The House tab then shows devices by area: lights, switches, fans, covers, locks, thermostats, scenes, scripts, and door/window/motion/temperature/humidity/power sensors. Unlocking a lock or opening a cover asks for Face ID. Ask DAX can control devices too, but every change it proposes waits for you to tap **Confirm**.
+
 **Push alerts now.** Until the app has native push, install the ntfy iOS app and subscribe to the topic in `NTFY_URL`.
 
 ## 2. Build the app (no Mac needed)
@@ -72,6 +75,7 @@ Open DAXMobile, unlock with Face ID, and enter the gateway address (e.g. `dax-ga
 | Face ID lock, pairing, Keychain token | Built |
 | Proxmox nodes and guests, Uptime Kuma monitors | Built |
 | Alerts (Kuma webhook → app + ntfy) | Built |
-| Ask DAX (Llama, read-only tools, location + calendar context) | Built |
+| Ask DAX (Llama, infrastructure tools, location + calendar context) | Built |
+| Home Assistant: House tab, device control, Ask DAX actions with confirmation | Built |
 | Permissions & Privacy centre | Rebuilt from recovered code with iOS 17 APIs |
-| Native push (APNs), voice, Home Assistant, VPN, HealthKit/HomeKit | Next |
+| Frigate, alarm (EnvisaLink via HA), native push (APNs), voice | Next |

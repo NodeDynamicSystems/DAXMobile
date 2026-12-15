@@ -16,7 +16,7 @@ jobs:
   # Compile check on every push and pull request. Needs no Apple secrets.
   build:
     name: Build (simulator)
-    runs-on: macos-26
+    runs-on: macos-26-intel   # arm64 Mac runners are short of capacity; Intel ones start reliably
     timeout-minutes: 40
     permissions:
       contents: write   # to publish screenshots to the ci-screenshots branch
@@ -31,8 +31,10 @@ jobs:
 
       - name: Generate Xcode project
         run: |
-          brew install xcodegen
-          xcodegen generate
+          # The release zip takes seconds; "brew install" spent ~10 minutes updating Homebrew.
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
 
       - name: Build for the iOS simulator
         run: |
@@ -48,9 +50,11 @@ jobs:
           grep -q "BUILD SUCCEEDED" build/xcodebuild.log
 
       - name: Capture screenshots (demo mode)
+        if: github.event_name != 'push'   # previews are for pull requests; main goes straight to TestFlight
         run: scripts/screenshots.sh build/DerivedData/Build/Products/Debug-iphonesimulator/DAXMobile.app build/screenshots
 
       - name: Publish screenshots to the ci-screenshots branch
+        if: github.event_name != 'push'
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_BRANCH: ${{ github.head_ref || github.ref_name }}
@@ -78,7 +82,7 @@ jobs:
     name: TestFlight
     needs: build
     if: vars.DAX_TEAM_ID != '' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
-    runs-on: macos-26
+    runs-on: macos-26-intel   # arm64 Mac runners are short of capacity; Intel ones start reliably
     timeout-minutes: 45
     defaults:
       run:
@@ -92,8 +96,10 @@ jobs:
 
       - name: Generate Xcode project
         run: |
-          brew install xcodegen
-          xcodegen generate
+          # The release zip takes seconds; "brew install" spent ~10 minutes updating Homebrew.
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
 
       - name: Install App Store Connect API key
         env:

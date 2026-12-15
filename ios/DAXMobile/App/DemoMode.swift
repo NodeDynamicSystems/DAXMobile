@@ -1,0 +1,99 @@
+import Foundation
+
+/// Demo mode shows the app with sample data and no gateway, for screenshots
+/// and design reviews. It is only switched on by launch arguments, which a
+/// normal tap on the Home Screen never passes.
+///
+///   -DAXDemo                 turn demo mode on
+///   -DAXTab <0...4>          open a tab (Home, Nodes, Ask DAX, Alerts, Settings)
+///   -DAXScreen <name>        lock | pairing | permissions | services
+enum DemoMode {
+    static let isOn = ProcessInfo.processInfo.arguments.contains("-DAXDemo")
+    static var tab: Int { UserDefaults.standard.integer(forKey: "DAXTab") }
+    static var screen: String? { isOn ? UserDefaults.standard.string(forKey: "DAXScreen") : nil }
+
+    static let config = DAXServerConfig(baseURL: URL(string: "https://dax-gateway.tailnet.ts.net")!, token: "demo")
+
+    static let health = GatewayHealth(status: "ok", version: "0.1.0", llm: true, proxmox: true, kuma: true)
+
+    static let nodes: [ProxmoxNode] = [
+        ProxmoxNode(name: "pve-r720", status: "online", cpu: 0.07, memUsed: 41e9, memTotal: 128e9,
+                    diskUsed: 31e9, diskTotal: 94e9, uptime: 12 * 86_400 + 7 * 3600),
+        ProxmoxNode(name: "pve-r740", status: "online", cpu: 0.38, memUsed: 201e9, memTotal: 256e9,
+                    diskUsed: 58e9, diskTotal: 94e9, uptime: 36 * 86_400 + 2 * 3600),
+        ProxmoxNode(name: "pve-nuc", status: "offline", cpu: 0, memUsed: 0, memTotal: 0,
+                    diskUsed: 0, diskTotal: 0, uptime: 0),
+    ]
+
+    static let guests: [ProxmoxGuest] = [
+        guest(101, "uptime-kuma", "lxc", "pve-r720", "running", 0.01, 0.3e9, 1e9),
+        guest(102, "adguard", "lxc", "pve-r720", "running", 0.02, 0.2e9, 0.5e9),
+        guest(103, "dax-gateway", "lxc", "pve-r720", "running", 0.01, 0.15e9, 1e9),
+        guest(110, "home-assistant", "qemu", "pve-r720", "running", 0.04, 3.1e9, 4e9),
+        guest(200, "llama", "qemu", "pve-r740", "running", 0.71, 96e9, 128e9),
+        guest(201, "jellyfin", "qemu", "pve-r740", "running", 0.12, 6.4e9, 8e9),
+        guest(202, "nextcloud", "qemu", "pve-r740", "running", 0.03, 5.2e9, 8e9),
+        guest(203, "frigate", "lxc", "pve-r740", "stopped", 0, 0, 8e9),
+        guest(204, "win11-lab", "qemu", "pve-r740", "stopped", 0, 0, 16e9),
+    ]
+
+    static let monitors: [Monitor] = [
+        Monitor(name: "Frigate NVR", type: "http", url: "https://frigate.home.lan", status: "down", responseMs: nil),
+        Monitor(name: "Nextcloud", type: "http", url: "https://cloud.home.lan", status: "pending", responseMs: nil),
+        Monitor(name: "AdGuard DNS", type: "dns", url: "10.0.0.2:53", status: "up", responseMs: 3),
+        Monitor(name: "Home Assistant", type: "http", url: "https://ha.home.lan", status: "up", responseMs: 48),
+        Monitor(name: "Jellyfin", type: "http", url: "https://jellyfin.home.lan", status: "up", responseMs: 61),
+        Monitor(name: "Llama API", type: "http", url: "http://10.0.0.40:11434", status: "up", responseMs: 22),
+        Monitor(name: "Proxmox r740", type: "http", url: "https://10.0.0.11:8006", status: "up", responseMs: 35),
+        Monitor(name: "Router (Omada)", type: "ping", url: "10.0.0.1", status: "up", responseMs: 1),
+    ]
+
+    static var alerts: [DAXAlert] {
+        [
+            DAXAlert(id: "a1", severity: "critical", title: "Frigate NVR is down",
+                     message: "connect ECONNREFUSED 10.0.0.23:5000", source: "Uptime Kuma",
+                     createdAt: Date().addingTimeInterval(-11 * 60), acknowledged: false),
+            DAXAlert(id: "a2", severity: "warning", title: "pve-r740 memory at 79%",
+                     message: "llama VM is using 96 GB of 128 GB", source: "DAX gateway",
+                     createdAt: Date().addingTimeInterval(-52 * 60), acknowledged: false),
+            DAXAlert(id: "a3", severity: "info", title: "Jellyfin is back up",
+                     message: "200 - OK", source: "Uptime Kuma",
+                     createdAt: Date().addingTimeInterval(-5 * 3600), acknowledged: true),
+        ]
+    }
+
+    static var summary: Summary {
+        Summary(nodesOnline: nodes.filter(\.isOnline).count, nodesTotal: nodes.count,
+                guestsRunning: guests.filter(\.isRunning).count, guestsTotal: guests.count,
+                monitorsUp: monitors.filter { $0.status == "up" }.count, monitorsTotal: monitors.count,
+                activeAlerts: alerts.filter { !$0.acknowledged }.count, errors: [])
+    }
+
+    static let chat: [ChatMessage] = [
+        ChatMessage(role: "user", content: "Is everything healthy?"),
+        ChatMessage(role: "assistant", content: """
+            Mostly. **Frigate NVR is down**: its container on pve-r740 is stopped, so Uptime Kuma can't reach port 5000. Nextcloud is pending after a slow response.
+
+            Both online nodes are fine: r740 is at 38% CPU and 79% memory (the llama VM is using 96 GB), r720 is nearly idle. pve-nuc is offline.
+            """, toolsUsed: ["get_infrastructure_summary", "list_service_monitors", "list_proxmox_guests"]),
+        ChatMessage(role: "user", content: "What's on my calendar today?"),
+        ChatMessage(role: "assistant", content: """
+            Two things:
+            - **10:00–10:30** Call with the ISP about the fibre install
+            - **14:00** Dentist, Main St.
+
+            Your 13:00 slot is free if you want to restart Frigate before you leave.
+            """, toolsUsed: []),
+    ]
+
+    static func reply(to text: String) -> ChatMessage {
+        ChatMessage(role: "assistant",
+                    content: "This is demo mode, so I'm not connected to your gateway. Once you pair DAXMobile with it, I'll answer from your live servers and calendar.")
+    }
+
+    private static func guest(_ vmid: Int, _ name: String, _ type: String, _ node: String, _ status: String,
+                              _ cpu: Double, _ mem: Double, _ maxmem: Double) -> ProxmoxGuest {
+        ProxmoxGuest(vmid: vmid, name: name, type: type, node: node, status: status,
+                     cpu: cpu, mem: mem, maxmem: maxmem, uptime: status == "running" ? 3 * 86_400 : 0)
+    }
+}

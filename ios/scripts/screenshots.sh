@@ -1,0 +1,52 @@
+#!/bin/bash
+# Boots an iPhone simulator, runs DAXMobile in demo mode and screenshots each screen.
+# Usage: scripts/screenshots.sh <path to DAXMobile.app> <output dir>
+set -euo pipefail
+APP="$1"
+OUT="$2"
+BUNDLE_ID=com.nodedynamicsystems.daxmobile
+mkdir -p "$OUT"
+
+# Newest iOS runtime and an iPhone "Pro" (not Max) device type from it.
+read -r RUNTIME DEVTYPE NAME < <(xcrun simctl list -j runtimes | python3 -c '
+import json, sys
+rts = [r for r in json.load(sys.stdin)["runtimes"] if r["platform"] == "iOS" and r["isAvailable"]]
+rt = sorted(rts, key=lambda r: [int(x) for x in r["version"].split(".")])[-1]
+types = [d for d in rt["supportedDeviceTypes"] if d["productFamily"] == "iPhone"]
+pick = [d for d in types if d["name"].endswith(" Pro")] or types
+d = pick[-1]
+print(rt["identifier"], d["identifier"], d["name"].replace(" ", "_"))
+')
+echo "Using $NAME on $RUNTIME"
+UDID=$(xcrun simctl create DAXShots "$DEVTYPE" "$RUNTIME")
+xcrun simctl boot "$UDID"
+xcrun simctl bootstatus "$UDID" -b > /dev/null
+xcrun simctl ui "$UDID" appearance dark
+xcrun simctl status_bar "$UDID" override --time "9:41" --dataNetwork 5g --wifiMode active --wifiBars 3 \
+  --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100
+xcrun simctl install "$UDID" "$APP"
+
+shot() {
+  local name="$1"; shift
+  xcrun simctl terminate "$UDID" "$BUNDLE_ID" > /dev/null 2>&1 || true
+  xcrun simctl launch "$UDID" "$BUNDLE_ID" -DAXDemo YES "$@" > /dev/null
+  sleep 5
+  xcrun simctl io "$UDID" screenshot --type=png "$OUT/$name.png" > /dev/null
+  echo "captured $name"
+}
+
+# The first launch is slow (dyld cache, fonts); warm it up.
+xcrun simctl launch "$UDID" "$BUNDLE_ID" -DAXDemo YES > /dev/null; sleep 8
+
+shot 01-lock        -DAXScreen lock
+shot 02-home        -DAXTab 0
+shot 03-nodes       -DAXTab 1
+shot 04-services    -DAXTab 1 -DAXScreen services
+shot 05-ask-dax     -DAXTab 2
+shot 06-alerts      -DAXTab 3
+shot 07-settings    -DAXTab 4
+shot 08-permissions -DAXScreen permissions
+shot 09-pairing     -DAXScreen pairing
+
+xcrun simctl shutdown "$UDID" || true
+xcrun simctl delete "$UDID" || true

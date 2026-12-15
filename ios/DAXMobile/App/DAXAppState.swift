@@ -29,7 +29,24 @@ final class DAXAppState: ObservableObject {
     private var client: DAXAPIClient?
 
     init() {
-        if let saved = DAXServerConfig.load() { apply(saved) }
+        if DemoMode.isOn {
+            loadDemo()
+        } else if let saved = DAXServerConfig.load() {
+            apply(saved)
+        }
+    }
+
+    private func loadDemo() {
+        config = DemoMode.screen == "pairing" ? nil : DemoMode.config
+        isUnlocked = DemoMode.screen != "lock"
+        gatewayHealth = DemoMode.health
+        summary = DemoMode.summary
+        nodes = DemoMode.nodes
+        guests = DemoMode.guests
+        monitors = DemoMode.monitors
+        alerts = DemoMode.alerts
+        chat = DemoMode.chat
+        lastRefresh = Date()
     }
 
     var isPaired: Bool { config != nil }
@@ -81,6 +98,7 @@ final class DAXAppState: ObservableObject {
     // MARK: Data
 
     func refresh() async {
+        if DemoMode.isOn { lastRefresh = Date(); return }
         guard let client, !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
@@ -113,6 +131,15 @@ final class DAXAppState: ObservableObject {
     }
 
     func acknowledge(_ alert: DAXAlert) async {
+        if DemoMode.isOn {
+            alerts = alerts.map {
+                $0.id == alert.id
+                    ? DAXAlert(id: $0.id, severity: $0.severity, title: $0.title, message: $0.message,
+                               source: $0.source, createdAt: $0.createdAt, acknowledged: true)
+                    : $0
+            }
+            return
+        }
         guard let client else { return }
         do {
             try await client.acknowledge(alertID: alert.id)
@@ -126,6 +153,11 @@ final class DAXAppState: ObservableObject {
 
     func send(_ text: String) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if DemoMode.isOn, !trimmed.isEmpty {
+            chat.append(ChatMessage(role: "user", content: trimmed))
+            chat.append(DemoMode.reply(to: trimmed))
+            return
+        }
         guard let client, !trimmed.isEmpty, !isSending else { return }
         chatError = nil
         chat.append(ChatMessage(role: "user", content: trimmed))

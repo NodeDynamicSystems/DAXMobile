@@ -2,7 +2,7 @@ import SwiftUI
 
 struct NodesView: View {
     @EnvironmentObject var app: DAXAppState
-    @State private var segment = 0
+    @State private var segment = DemoMode.screen == "services" ? 1 : 0
 
     var body: some View {
         List {

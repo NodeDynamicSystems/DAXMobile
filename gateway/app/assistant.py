@@ -175,6 +175,14 @@ class Assistant:
         final = await self._complete(messages, with_tools=False)
         return (final.get("content") or "").strip() or "(no answer)", used
 
+    async def rewrite(self, instruction: str) -> str:
+        """One-off text task without tools (e.g. phrasing the morning briefing)."""
+        reply = await self._complete([
+            {"role": "system", "content": f"You are {self.settings.assistant_name}, a concise personal assistant."},
+            {"role": "user", "content": instruction},
+        ], with_tools=False)
+        return (reply.get("content") or "").strip()
+
     async def _chat_without_tools(self, messages: list[dict]) -> str:
         snapshot = {}
         for name in ("get_infrastructure_summary", "list_service_monitors", "list_proxmox_nodes"):

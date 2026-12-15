@@ -9,17 +9,18 @@ import time
 import uuid
 from typing import Any, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 from . import config
 from .alerts import AlertStore
+from .extras import DashboardFeeds, FrigateClient, Inbox, load_links
 from .assistant import HOME_TOOLS, TOOLS, Assistant
 from .homeassistant import ACTIONS, SENSITIVE, HomeAssistantClient, describe
 from .infra import KumaClient, ProxmoxClient
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("dax")
@@ -29,6 +30,9 @@ proxmox = ProxmoxClient(settings)
 kuma = KumaClient(settings)
 alerts = AlertStore(settings)
 home = HomeAssistantClient(settings)
+inbox = Inbox(settings)
+feeds = DashboardFeeds(settings)
+frigate = FrigateClient(settings)
 
 # Device changes requested by Ask DAX wait here until the owner confirms them in the app.
 PENDING_TTL = 300
@@ -140,6 +144,61 @@ def create_pending(entity_id: str, action: str, value: Any, entity: dict | None)
     return item
 
 
+async def tool_send_to_phone(args: dict) -> dict:
+    title = str(args.get("title") or "Message from DAX")[:120]
+    body = str(args.get("body") or "")
+    sensitive = bool(args.get("sensitive"))
+    kind = args.get("kind") if args.get("kind") in ("message", "project", "briefing", "security") else "message"
+    item = inbox.add(title, body, kind=kind, sensitive=sensitive)
+    # Sensitive content never goes through ntfy: the push only says something arrived.
+    await alerts.push(title if not sensitive else "DAX sent you something sensitive",
+                      "Open DAXMobile to read it." if sensitive else body[:180], "info")
+    return {"status": "sent", "id": item["id"]}
+
+
+async def tool_camera_detections(args: dict) -> list[dict]:
+    events = await frigate.events(limit=int(args.get("limit") or 20))
+    if args.get("camera"):
+        events = [e for e in events if e["camera"] == args["camera"]]
+    return events
+
+
+SEND_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "send_to_phone",
+            "description": "Send something to the owner's DAXMobile Inbox: a note, a summary, a project update or "
+                           "anything they asked you to send. Mark passwords, codes, personal or financial details "
+                           "as sensitive; they are hidden behind Face ID and never sent in a push notification.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "body": {"type": "string", "description": "Markdown"},
+                    "kind": {"type": "string", "enum": ["message", "project", "security"]},
+                    "sensitive": {"type": "boolean"},
+                },
+                "required": ["title", "body"],
+            },
+        },
+    },
+]
+
+CAMERA_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "list_camera_detections",
+            "description": "Recent Frigate detections (person, car, package…) with camera name and Unix time.",
+            "parameters": {
+                "type": "object",
+                "properties": {"camera": {"type": "string"}, "limit": {"type": "integer"}},
+            },
+        },
+    },
+]
+
 tools = {
     "get_infrastructure_summary": lambda _a: build_summary(),
     "list_proxmox_nodes": lambda _a: proxmox.nodes(),
@@ -147,7 +206,11 @@ tools = {
     "list_service_monitors": tool_monitors,
     "list_alerts": tool_alerts,
 }
-specs = list(TOOLS)
+specs = list(TOOLS) + SEND_TOOLS
+tools["send_to_phone"] = tool_send_to_phone
+if frigate.enabled:
+    tools["list_camera_detections"] = tool_camera_detections
+    specs += CAMERA_TOOLS
 if home.enabled:
     tools.update({"list_home_devices": tool_home_devices, "control_home_device": tool_control_home})
     specs += HOME_TOOLS
@@ -286,6 +349,195 @@ async def _perform(entity_id: str, action: str, value: Optional[float]) -> dict:
         raise HTTPException(status_code=502, detail=f"Home Assistant error: {exc.__class__.__name__}")
     log.info("home action %s %s %s", action, entity_id, value if value is not None else "")
     return {"ok": True, "entity": entity}
+
+
+# ---------- Inbox ----------
+
+class InboxIn(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    body: str = Field(default="", max_length=50000)
+    kind: str = "message"
+    sensitive: bool = False
+    source: str = "DAX"
+    link: Optional[str] = None
+    attachment_name: Optional[str] = None
+    notify: bool = True
+
+
+@app.get("/api/inbox", dependencies=[Depends(require_token)])
+async def list_inbox() -> dict:
+    return {"items": inbox.list()}
+
+
+@app.post("/api/inbox", dependencies=[Depends(require_token)])
+async def add_inbox(body: InboxIn) -> dict:
+    """For DAX, scripts and automations on your server: put something in the owner's Inbox."""
+    item = inbox.add(body.title, body.body, kind=body.kind, sensitive=body.sensitive, source=body.source,
+                     link=body.link, attachment_name=body.attachment_name)
+    if body.notify:
+        await alerts.push(body.title if not body.sensitive else "DAX sent you something sensitive",
+                          "Open DAXMobile to read it." if body.sensitive else body.body[:180], "info")
+    return item
+
+
+@app.post("/api/inbox/{item_id}/read", dependencies=[Depends(require_token)])
+async def inbox_read(item_id: str) -> dict:
+    if not inbox.set_read(item_id, True):
+        raise HTTPException(status_code=404, detail="no such item")
+    return {"ok": True}
+
+
+@app.post("/api/inbox/{item_id}/unread", dependencies=[Depends(require_token)])
+async def inbox_unread(item_id: str) -> dict:
+    if not inbox.set_read(item_id, False):
+        raise HTTPException(status_code=404, detail="no such item")
+    return {"ok": True}
+
+
+@app.delete("/api/inbox/{item_id}", dependencies=[Depends(require_token)])
+async def inbox_delete(item_id: str) -> dict:
+    inbox.delete(item_id)
+    return {"ok": True}
+
+
+# ---------- Dashboard feeds, links ----------
+
+@app.get("/api/ops", dependencies=[Depends(require_token)])
+async def ops() -> dict:
+    return await feeds.ops()
+
+
+@app.get("/api/links", dependencies=[Depends(require_token)])
+async def links() -> dict:
+    return {"links": load_links(settings.links_file)}
+
+
+# ---------- Frigate ----------
+
+def _require_frigate() -> None:
+    if not frigate.enabled:
+        raise HTTPException(status_code=404, detail="Frigate is not configured (FRIGATE_URL)")
+
+
+@app.get("/api/cameras", dependencies=[Depends(require_token)])
+async def cameras() -> dict:
+    _require_frigate()
+    try:
+        return {"cameras": await frigate.cameras()}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Frigate unreachable: {exc.__class__.__name__}")
+
+
+@app.get("/api/cameras/events", dependencies=[Depends(require_token)])
+async def camera_events(limit: int = 30) -> dict:
+    _require_frigate()
+    try:
+        return {"events": await frigate.events(limit=max(1, min(limit, 100)))}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Frigate unreachable: {exc.__class__.__name__}")
+
+
+_SAFE_NAME = __import__("re").compile(r"^[A-Za-z0-9_.-]+$")
+
+
+@app.get("/api/cameras/events/{event_id}/thumbnail.jpg", dependencies=[Depends(require_token)])
+async def event_thumbnail(event_id: str) -> Response:
+    _require_frigate()
+    if not _SAFE_NAME.match(event_id):
+        raise HTTPException(status_code=400, detail="bad id")
+    try:
+        content, kind = await frigate.image(f"/api/events/{event_id}/thumbnail.jpg")
+    except Exception:
+        raise HTTPException(status_code=404, detail="no thumbnail")
+    return Response(content=content, media_type=kind, headers={"Cache-Control": "private, max-age=3600"})
+
+
+@app.get("/api/cameras/{camera}/latest.jpg", dependencies=[Depends(require_token)])
+async def camera_latest(camera: str, h: int = 360) -> Response:
+    _require_frigate()
+    if not _SAFE_NAME.match(camera):
+        raise HTTPException(status_code=400, detail="bad camera name")
+    try:
+        content, kind = await frigate.image(f"/api/{camera}/latest.jpg", {"h": max(120, min(h, 1080))})
+    except Exception:
+        raise HTTPException(status_code=502, detail="snapshot unavailable")
+    return Response(content=content, media_type=kind, headers={"Cache-Control": "no-store"})
+
+
+# ---------- Daily briefing ----------
+
+async def compose_briefing() -> dict:
+    summary = await build_summary()
+    ops_data = await feeds.ops() if feeds.enabled else {}
+    lines = ["## Systems",
+             f"- Nodes online: {summary['nodes_online']}/{summary['nodes_total']}",
+             f"- Services up: {summary['monitors_up']}/{summary['monitors_total']}",
+             f"- Open alerts: {summary['active_alerts']}"]
+    for a in alerts.list(include_acknowledged=False, limit=5):
+        lines.append(f"- **{a['title']}**")
+    if ops_data.get("backups"):
+        b = ops_data["backups"]
+        lines.append(f"- Backups: {b['current']} of {b['total']} current, {b['overdue']} overdue, {b['missing']} missing")
+    for u in ops_data.get("ups") or []:
+        lines.append(f"- {u['name']}: {u['health']}, battery {u.get('battery')}%")
+    for c in ops_data.get("certificates") or []:
+        if c.get("days") is not None and c["days"] <= 30:
+            lines.append(f"- Certificate **{c['name']}** expires in {c['days']} days")
+    if home.enabled:
+        try:
+            ents = (await home.home())["entities"]
+            on = [e["name"] for e in ents if e["domain"] == "light" and e["state"] == "on"]
+            open_ = [e["name"] for e in ents if e["domain"] == "binary_sensor" and e["state"] == "on"
+                     and e.get("device_class") in ("door", "window", "garage_door", "opening")]
+            lines += ["", "## Home", f"- Lights on: {len(on)}"]
+            if open_:
+                lines.append("- Open: " + ", ".join(open_))
+        except Exception:
+            pass
+    body = "\n".join(lines)
+    if assistant.enabled:
+        try:
+            reply = await assistant.rewrite(
+                "Rewrite this status report as my short, friendly morning briefing in Markdown with ## headings "
+                "and bullet points. Keep every fact and add nothing.\n\n" + body)
+            if reply and len(reply) > 40:
+                body = reply
+        except Exception as exc:
+            log.warning("briefing rewrite failed: %s", exc)
+    return inbox.add("Morning briefing", body, kind="briefing")
+
+
+@app.post("/api/briefing", dependencies=[Depends(require_token)])
+async def briefing_now() -> dict:
+    """Create a briefing immediately (also handy for testing)."""
+    item = await compose_briefing()
+    await alerts.push("Your morning briefing is ready", "Open DAXMobile to read it.", "info")
+    return item
+
+
+async def _briefing_loop() -> None:
+    from datetime import datetime, timedelta
+    try:
+        hour, minute = (int(x) for x in settings.briefing_time.split(":"))
+    except ValueError:
+        log.warning("BRIEFING_TIME %r is not HH:MM; daily briefing disabled", settings.briefing_time)
+        return
+    while True:
+        now = datetime.now()
+        target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if target <= now:
+            target += timedelta(days=1)
+        await asyncio.sleep((target - now).total_seconds())
+        try:
+            await briefing_now()
+        except Exception:
+            log.exception("daily briefing failed")
+
+
+@app.on_event("startup")
+async def _start_background() -> None:
+    if settings.briefing_time.strip().lower() not in ("", "off", "none"):
+        asyncio.create_task(_briefing_loop())
 
 
 # ---------- Uptime Kuma webhook ----------

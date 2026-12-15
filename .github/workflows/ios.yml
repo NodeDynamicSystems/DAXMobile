@@ -50,11 +50,13 @@ jobs:
           grep -q "BUILD SUCCEEDED" build/xcodebuild.log
 
       - name: Capture screenshots (demo mode)
-        if: github.event_name != 'push'   # previews are for pull requests; main goes straight to TestFlight
+        if: github.event_name == 'pull_request'   # previews are for pull requests; builds for TestFlight skip them
+        timeout-minutes: 15
+        continue-on-error: true   # a slow simulator must never block a TestFlight build
         run: scripts/screenshots.sh build/DerivedData/Build/Products/Debug-iphonesimulator/DAXMobile.app build/screenshots
 
       - name: Publish screenshots to the ci-screenshots branch
-        if: github.event_name != 'push'
+        if: github.event_name == 'pull_request' && hashFiles('ios/build/screenshots/*.png') != ''
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_BRANCH: ${{ github.head_ref || github.ref_name }}

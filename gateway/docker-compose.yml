@@ -1,0 +1,14 @@
+services:
+  dax-gateway:
+    build: .
+    container_name: dax-gateway
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      # Bind to the Tailscale address (or 127.0.0.1 behind `tailscale serve`), never 0.0.0.0 on a public interface.
+      - "${BIND_ADDRESS:-127.0.0.1}:8088:8088"
+    volumes:
+      - dax-data:/data
+
+volumes:
+  dax-data:

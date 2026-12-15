@@ -1,0 +1,107 @@
+import Foundation
+
+enum DAXAPIError: LocalizedError {
+    case badStatus(Int, String)
+    case unauthorized
+    case invalidResponse
+    case invalidAddress
+
+    var errorDescription: String? {
+        switch self {
+        case .unauthorized: return "The gateway rejected the token."
+        case .badStatus(let code, let body): return "Gateway error \(code): \(body)"
+        case .invalidResponse: return "Unexpected response from the gateway."
+        case .invalidAddress: return "That address doesn't look like a valid URL."
+        }
+    }
+}
+
+/// Talks to the DAX gateway over HTTPS (or HTTP on the tailnet/LAN).
+final class DAXAPIClient {
+    let config: DAXServerConfig
+    private let session: URLSession
+    private let decoder: JSONDecoder = {
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        d.dateDecodingStrategy = .secondsSince1970
+        return d
+    }()
+    private let encoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.keyEncodingStrategy = .convertToSnakeCase
+        return e
+    }()
+
+    init(config: DAXServerConfig) {
+        self.config = config
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 180   // LLM replies can be slow
+        cfg.waitsForConnectivity = false
+        self.session = URLSession(configuration: cfg)
+    }
+
+    func health() async throws -> GatewayHealth { try await get("/api/health") }
+    func summary() async throws -> Summary { try await get("/api/summary") }
+    func nodes() async throws -> NodesResponse { try await get("/api/nodes") }
+    func monitors() async throws -> MonitorsResponse { try await get("/api/monitors") }
+    func alerts() async throws -> AlertsResponse { try await get("/api/alerts") }
+
+    func acknowledge(alertID: String) async throws {
+        let _: EmptyResponse = try await send("POST", "/api/alerts/\(alertID)/ack", body: Optional<String>.none)
+    }
+
+    func home() async throws -> HomeResponse { try await get("/api/home") }
+
+    func homeAction(entityId: String, action: String, value: Double? = nil) async throws -> HomeActionResponse {
+        try await send("POST", "/api/home/action", body: HomeActionRequest(entityId: entityId, action: action, value: value))
+    }
+
+    func confirm(_ pending: PendingAction) async throws -> HomeActionResponse {
+        try await send("POST", "/api/actions/\(pending.id)/confirm", body: Optional<String>.none)
+    }
+
+    func cancel(_ pending: PendingAction) async throws {
+        let _: EmptyResponse = try await send("POST", "/api/actions/\(pending.id)/cancel", body: Optional<String>.none)
+    }
+
+    private struct HomeActionRequest: Encodable {
+        let entityId: String
+        let action: String
+        let value: Double?
+    }
+
+    func chat(messages: [ChatMessage], context: DeviceContext) async throws -> ChatResponse {
+        try await send("POST", "/api/chat", body: ChatRequest(messages: messages, context: context), timeout: 170)
+    }
+
+    // MARK: - Plumbing
+
+    private struct EmptyResponse: Decodable {}
+
+    private func get<T: Decodable>(_ path: String) async throws -> T {
+        try await send("GET", path, body: Optional<String>.none)
+    }
+
+    private func send<T: Decodable, B: Encodable>(_ method: String, _ path: String, body: B?, timeout: TimeInterval = 20) async throws -> T {
+        var request = URLRequest(url: config.baseURL.appendingPathComponent(path))
+        request.httpMethod = method
+        request.timeoutInterval = timeout
+        request.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let body {
+            request.httpBody = try encoder.encode(body)
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw DAXAPIError.invalidResponse }
+        if http.statusCode == 401 || http.statusCode == 403 { throw DAXAPIError.unauthorized }
+        guard (200..<300).contains(http.statusCode) else {
+            throw DAXAPIError.badStatus(http.statusCode, String(data: data.prefix(300), encoding: .utf8) ?? "")
+        }
+        if T.self == EmptyResponse.self, data.isEmpty || data == Data("null".utf8) {
+            return EmptyResponse() as! T
+        }
+        return try decoder.decode(T.self, from: data)
+    }
+}

@@ -133,10 +133,16 @@ struct PendingActionCard: View {
     let pending: PendingAction
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon).foregroundStyle(color).font(.title3)
-            Text(pending.description).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
-            controls
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: icon).foregroundStyle(color).font(.title3)
+                Text(pending.description).font(.subheadline.weight(.medium))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack(spacing: 8) {
+                Spacer()
+                controls
+            }
         }
         .padding(12)
         .background(DAXTheme.card, in: RoundedRectangle(cornerRadius: 14))

@@ -214,12 +214,18 @@ struct HouseSummaryCard: View {
                 }
             }
             if !openings.isEmpty || !unlocked.isEmpty {
-                Text((unlocked + openings).map(\.name).joined(separator: ", "))
+                Text((unlocked + openings).map(fullName).joined(separator: ", "))
                     .font(.caption).foregroundStyle(.orange)
             }
         }
         .padding()
         .background(DAXTheme.card, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    /// "Window" alone is ambiguous on the Overview, so prefix the area: "Kitchen Window".
+    private func fullName(_ e: HomeEntity) -> String {
+        guard let area = e.area, !e.name.localizedCaseInsensitiveContains(area) else { return e.name }
+        return "\(area) \(e.name)"
     }
 
     private func metric(_ value: String, _ label: String, _ icon: String, _ color: Color) -> some View {

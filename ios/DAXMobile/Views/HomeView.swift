@@ -8,6 +8,13 @@ struct HomeView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if DemoMode.isOn && !DemoMode.isScreenshotRun {
+                    Label("Demo mode: sample data, not your servers", systemImage: "sparkles")
+                        .font(.footnote)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(DAXTheme.accent.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
+                }
                 if let error = app.connectionError {
                     ConnectionBanner(message: error)
                 }

@@ -46,7 +46,8 @@ final class DAXAppState: ObservableObject {
 
     private func loadDemo() {
         config = DemoMode.screen == "pairing" ? nil : DemoMode.config
-        isUnlocked = DemoMode.screen != "lock"
+        // Screenshot runs skip Face ID; real use of demo mode still locks.
+        isUnlocked = DemoMode.isScreenshotRun ? DemoMode.screen != "lock" : isUnlocked
         gatewayHealth = DemoMode.health
         summary = DemoMode.summary
         nodes = DemoMode.nodes
@@ -75,6 +76,19 @@ final class DAXAppState: ObservableObject {
         apply(candidate)
         gatewayHealth = health
         await refresh()
+    }
+
+    /// "Explore with sample data" on the pairing screen.
+    func enterDemo() {
+        DemoMode.setEnabled(true)
+        actionStatus = [:]
+        loadDemo()
+    }
+
+    /// Settings › Leave demo mode: back to the pairing screen.
+    func exitDemo() {
+        DemoMode.setEnabled(false)
+        unlink()
     }
 
     func unlink() {

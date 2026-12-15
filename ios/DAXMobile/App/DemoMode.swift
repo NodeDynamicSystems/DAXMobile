@@ -1,16 +1,25 @@
 import Foundation
 
-/// Demo mode shows the app with sample data and no gateway, for screenshots
-/// and design reviews. It is only switched on by launch arguments, which a
-/// normal tap on the Home Screen never passes.
+/// Demo mode runs the whole app on sample data, with no gateway or Tailscale.
+/// You can turn it on from the pairing screen ("Explore with sample data") and
+/// off again in Settings. CI screenshots also switch it on with launch arguments:
 ///
-///   -DAXDemo                 turn demo mode on
+///   -DAXDemo YES             turn demo mode on for this launch
 ///   -DAXTab <0...4>          open a tab (Overview, House, Nodes, Ask DAX, Alerts)
 ///   -DAXScreen <name>        lock | pairing | permissions | settings | services
 enum DemoMode {
-    static let isOn = ProcessInfo.processInfo.arguments.contains("-DAXDemo")
+    private static let storedKey = "dax.demoMode"
+
+    /// Launched by the screenshot script.
+    static let isScreenshotRun = ProcessInfo.processInfo.arguments.contains("-DAXDemo")
+
+    /// True for screenshot runs and while the user has demo mode switched on.
+    static var isOn: Bool { isScreenshotRun || UserDefaults.standard.bool(forKey: storedKey) }
+
+    static func setEnabled(_ on: Bool) { UserDefaults.standard.set(on, forKey: storedKey) }
+
     static var tab: Int { UserDefaults.standard.integer(forKey: "DAXTab") }
-    static var screen: String? { isOn ? UserDefaults.standard.string(forKey: "DAXScreen") : nil }
+    static var screen: String? { isScreenshotRun ? UserDefaults.standard.string(forKey: "DAXScreen") : nil }
 
     /// Proxmox reports binary sizes: a 128 GB server is 128 GiB of bytes.
     private static let gib = 1_073_741_824.0
@@ -133,9 +142,56 @@ enum DemoMode {
                    hvacAction: hvacAction, lastChanged: Date().addingTimeInterval(-3600))
     }
 
+    /// Canned answers so Ask DAX can be tried without the gateway or Llama.
     static func reply(to text: String) -> ChatMessage {
-        ChatMessage(role: "assistant",
-                    content: "This is demo mode, so I'm not connected to your gateway. Once you pair DAXMobile with it, I'll answer from your live servers and calendar.")
+        let q = text.lowercased()
+        func answer(_ content: String, _ tools: [String] = [], _ actions: [PendingAction] = []) -> ChatMessage {
+            ChatMessage(role: "assistant", content: content, toolsUsed: tools, pendingActions: actions)
+        }
+        func pending(_ id: String, _ action: String, _ description: String, biometrics: Bool = false) -> PendingAction {
+            PendingAction(id: UUID().uuidString, entityId: id, action: action, value: nil,
+                          description: description, requiresBiometrics: biometrics)
+        }
+
+        if q.contains("light") && (q.contains("off") || q.contains("on")) {
+            let turnOn = q.contains(" on") && !q.contains("off")
+            let lights = home.entities.filter { $0.domain == "light" && (turnOn ? !$0.isOn : $0.isOn) }
+            guard !lights.isEmpty else { return answer("All the lights are already \(turnOn ? "on" : "off").", ["list_home_devices"]) }
+            return answer("\(lights.count) light\(lights.count == 1 ? "" : "s") to switch \(turnOn ? "on" : "off"). Confirm each one:",
+                          ["list_home_devices", "control_home_device"],
+                          lights.map { pending($0.entityId, turnOn ? "turn_on" : "turn_off", "\(turnOn ? "Turn on" : "Turn off") \($0.name)") })
+        }
+        if q.contains("unlock") {
+            return answer("Unlocking needs Face ID when you confirm:", ["control_home_device"],
+                          [pending("lock.front_door", "unlock", "Unlock Front Door", biometrics: true)])
+        }
+        if q.contains("lock") || q.contains("door") {
+            return answer("The **front door is locked**. The back door is closed, and the **kitchen window is open**.", ["list_home_devices"])
+        }
+        if q.contains("garage") {
+            return answer("The garage door is closed. Want me to open it?", ["list_home_devices"])
+        }
+        if q.contains("temp") || q.contains("thermostat") || q.contains("warm") || q.contains("cold") {
+            return answer("It's **21.4°** in the living room, heating towards 21.5°. The bedroom is at 41% humidity.", ["list_home_devices"])
+        }
+        if q.contains("calendar") || q.contains("today") || q.contains("schedule") {
+            return answer("Today: **10:00** call with the ISP about the fibre install, and **14:00** dentist on Main St.")
+        }
+        if q.contains("brief") || q.contains("morning") {
+            return answer("""
+                Good morning. Two things need attention: **Frigate NVR is down** and pve-r740 memory is at 79%. \
+                3 lights are on and the kitchen window is open. Today you have the ISP call at 10:00 and the dentist at 14:00.
+                """, ["get_infrastructure_summary", "list_home_devices"])
+        }
+        if q.contains("memory") || q.contains("vm") || q.contains("ram") {
+            return answer("The **llama VM** uses the most memory: 96 GB of 128 GB on pve-r740. Next are jellyfin (6.4 GB) and nextcloud (5.2 GB).",
+                          ["list_proxmox_guests"])
+        }
+        if q.contains("health") || q.contains("down") || q.contains("status") || q.contains("server") {
+            return answer("Mostly fine. **Frigate NVR is down** (its container is stopped) and Nextcloud is pending. pve-nuc is offline; r740 and r720 are healthy.",
+                          ["get_infrastructure_summary", "list_service_monitors"])
+        }
+        return answer("I'm in demo mode, so I can only answer from sample data. Try asking about lights, doors, the temperature, your calendar or server health. Once your server is back and DAXMobile is paired, I'll answer from your real systems.")
     }
 
     private static func guest(_ vmid: Int, _ name: String, _ type: String, _ node: String, _ status: String,

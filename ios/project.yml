@@ -39,6 +39,8 @@ targets:
           UIColorName: LaunchBackground
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+        # Portrait-only apps must opt out of iPad multitasking or App Store Connect rejects the upload.
+        UIRequiresFullScreen: true
         UIUserInterfaceStyle: Dark
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false

@@ -48,6 +48,9 @@ struct DeviceDataAccessView: View {
                 asyncRow("Reminders", permissions.reminderStatus) { await permissions.requestReminders() }
                 asyncRow("Contacts", permissions.contactsStatus) { await permissions.requestContacts() }
                 asyncRow("Photos", permissions.photoStatus) { await permissions.requestPhotos() }
+                if let note = permissions.eventKitNote {
+                    Text(note).font(.caption).foregroundStyle(.orange)
+                }
             }
 
             Section("Alerts") {

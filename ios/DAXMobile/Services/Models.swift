@@ -92,12 +92,37 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     let content: String
     var toolsUsed: [String] = []
     var pendingActions: [PendingAction] = []
+    var viaVoice = false
+    var createdAt = Date()
+}
 
-    enum CodingKeys: String, CodingKey { case role, content }
+/// What the gateway receives for each turn: only role and text.
+struct APIMessage: Encodable {
+    let role: String
+    let content: String
+}
+
+/// A saved Ask DAX conversation, kept on the phone for History.
+struct Conversation: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var messages: [ChatMessage]
+    var createdAt = Date()
+    var updatedAt = Date()
+
+    var title: String {
+        let first = messages.first { $0.role == "user" }?.content ?? "New conversation"
+        return first.count > 60 ? String(first.prefix(57)) + "…" : first
+    }
+    var preview: String {
+        messages.last { $0.role == "assistant" }?.content
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "\n", with: " ") ?? ""
+    }
+    var usedVoice: Bool { messages.contains { $0.viaVoice } }
 }
 
 struct ChatRequest: Encodable {
-    let messages: [ChatMessage]
+    let messages: [APIMessage]
     let context: DeviceContext
 }
 

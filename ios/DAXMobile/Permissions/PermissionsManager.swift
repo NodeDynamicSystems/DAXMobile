@@ -182,15 +182,35 @@ final class PermissionsManager: NSObject, ObservableObject {
 
     // MARK: - Calendar & Reminders (iOS 17 full-access APIs)
 
+    /// Last EventKit problem, shown under the Calendar/Reminders rows so failures aren't silent.
+    @Published var eventKitNote: String?
+
     func requestCalendar() async {
-        if EKEventStore.authorizationStatus(for: .event) == .denied { openSettings(); return }
-        _ = try? await eventStore.requestFullAccessToEvents()
+        let before = EKEventStore.authorizationStatus(for: .event)
+        if before == .denied || before == .writeOnly { openSettings(); return }
+        if before != .fullAccess {
+            do {
+                // A fresh store per request: a long-lived one can miss the prompt's result.
+                let granted = try await EKEventStore().requestFullAccessToEvents()
+                eventKitNote = granted ? nil : "Calendar access wasn't granted. You can allow it in Settings › Apps › DAXMobile."
+            } catch {
+                eventKitNote = "Calendar request failed: \(error.localizedDescription)"
+            }
+        }
         calendarStatus = map(EKEventStore.authorizationStatus(for: .event))
     }
 
     func requestReminders() async {
-        if EKEventStore.authorizationStatus(for: .reminder) == .denied { openSettings(); return }
-        _ = try? await eventStore.requestFullAccessToReminders()
+        let before = EKEventStore.authorizationStatus(for: .reminder)
+        if before == .denied || before == .writeOnly { openSettings(); return }
+        if before != .fullAccess {
+            do {
+                let granted = try await EKEventStore().requestFullAccessToReminders()
+                eventKitNote = granted ? nil : "Reminders access wasn't granted. You can allow it in Settings › Apps › DAXMobile."
+            } catch {
+                eventKitNote = "Reminders request failed: \(error.localizedDescription)"
+            }
+        }
         reminderStatus = map(EKEventStore.authorizationStatus(for: .reminder))
     }
 

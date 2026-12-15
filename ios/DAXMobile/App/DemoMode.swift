@@ -81,7 +81,7 @@ enum DemoMode {
                 activeAlerts: alerts.filter { !$0.acknowledged }.count, errors: [])
     }
 
-    static let chat: [ChatMessage] = [
+    static let sampleChat: [ChatMessage] = [
         ChatMessage(role: "user", content: "Is everything healthy?"),
         ChatMessage(role: "assistant", content: """
             Mostly. **Frigate NVR is down**: its container on pve-r740 is stopped, so Uptime Kuma can't reach port 5000. Nextcloud is pending after a slow response.
@@ -106,6 +106,206 @@ enum DemoMode {
                                       description: "Close Garage Door", requiresBiometrics: false),
                     ]),
     ]
+
+    static var conversations: [Conversation] {
+        let now = Date()
+        return [
+            Conversation(messages: sampleChat, createdAt: now.addingTimeInterval(-3600), updatedAt: now.addingTimeInterval(-3500)),
+            Conversation(messages: [
+                ChatMessage(role: "user", content: "Is the garage door closed?", viaVoice: true),
+                ChatMessage(role: "assistant", content: "Yes, the garage door is closed and the rack fan is running.", viaVoice: true),
+                ChatMessage(role: "user", content: "Thanks. Lock the front door too.", viaVoice: true),
+                ChatMessage(role: "assistant", content: "The front door is already locked.", viaVoice: true),
+            ], createdAt: now.addingTimeInterval(-26 * 3600), updatedAt: now.addingTimeInterval(-26 * 3600)),
+            Conversation(messages: [
+                ChatMessage(role: "user", content: "How much space is left on the r740 root disk?"),
+                ChatMessage(role: "assistant", content: "36 GB free of 94 GB (62% used)."),
+            ], createdAt: now.addingTimeInterval(-3 * 86_400), updatedAt: now.addingTimeInterval(-3 * 86_400)),
+        ]
+    }
+
+    // MARK: Inbox
+
+    static var inbox: [InboxItem] {
+        let now = Date()
+        return [
+            InboxItem(id: "b1", kind: "briefing", title: "Morning briefing",
+                      body: """
+                      ## Today
+                      - **10:00** Call with the ISP about the fibre install
+                      - **14:00** Dentist, Main St.
+
+                      ## Home
+                      - 3 lights are on and the **kitchen window is open**
+                      - Inside: 21.4°, heating to 21.5°
+
+                      ## Systems
+                      - **Frigate NVR is down** (container stopped on pve-r740)
+                      - Backups: 7 of 8 current, **win11-lab overdue (9 days)**
+                      - UPS on utility power, 100% battery
+                      - Certificates: all healthy, next renewal in 23 days
+
+                      ## Shopping
+                      You have 4 items on your list. I'll remind you when you pass a grocery store.
+                      """,
+                      createdAt: now.addingTimeInterval(-2 * 3600), read: false, sensitive: false, source: "DAX"),
+            InboxItem(id: "p1", kind: "project", title: "Rack power upgrade: options ready",
+                      body: """
+                      I compared three UPS options for the rack.
+
+                      - **Option A**: second 1500 VA unit for the R720. About 25 min runtime at current load.
+                      - **Option B**: one 3000 VA rack UPS for both servers. About 18 min runtime, simpler monitoring.
+                      - **Option C**: keep the current UPS and add an extended battery pack. About 40 min runtime.
+
+                      I'd pick **B**: one unit to monitor, and NUT already supports it. Want me to draft a parts list?
+                      """,
+                      createdAt: now.addingTimeInterval(-5 * 3600), read: false, sensitive: false, source: "DAX"),
+            InboxItem(id: "s1", kind: "security", title: "Visitor code for Saturday",
+                      body: """
+                      Here's the temporary door code for Sam's visit on Saturday:
+
+                      ## 4 8 2 1
+
+                      It works on the front door from 09:00 to 18:00 and expires automatically. *(Demo: not a real code.)*
+                      """,
+                      createdAt: now.addingTimeInterval(-26 * 3600), read: false, sensitive: true, source: "DAX"),
+            InboxItem(id: "f1", kind: "file", title: "November backup report",
+                      body: "Monthly summary of Proxmox backups: 240 archives, 2 overdue VMs, 1.8 TB used on the backup host.",
+                      createdAt: now.addingTimeInterval(-3 * 86_400), read: true, sensitive: false, source: "DAX",
+                      attachmentName: "Backup report - November.pdf"),
+            InboxItem(id: "m1", kind: "message", title: "Garage door was left open",
+                      body: "The garage door was open for 20 minutes after you left at 08:12. I closed it at 08:33 after you confirmed.",
+                      createdAt: now.addingTimeInterval(-4 * 86_400), read: true, sensitive: false, source: "DAX"),
+        ]
+    }
+
+    // MARK: Systems
+
+    /// Sample links only. Your real ones are added in the app or served by your gateway.
+    static let links: [QuickLink] = [
+        QuickLink(name: "Nextcloud", subtitle: "Files, calendar, contacts", url: "https://cloud.example.home", symbol: "cloud.fill", group: "Applications & Services"),
+        QuickLink(name: "Immich", subtitle: "Photo and video library", url: "https://photos.example.home", symbol: "photo.on.rectangle", group: "Applications & Services"),
+        QuickLink(name: "Jellyfin", subtitle: "Media streaming", url: "https://media.example.home", symbol: "film.fill", group: "Applications & Services"),
+        QuickLink(name: "Home Assistant", subtitle: "Home automation", url: "https://home.example.home", symbol: "house.fill", group: "Applications & Services"),
+        QuickLink(name: "Frigate", subtitle: "Cameras and recordings", url: "https://cameras.example.home", symbol: "video.fill", group: "Applications & Services"),
+        QuickLink(name: "Uptime Kuma", subtitle: "Service monitoring", url: "https://status.example.home", symbol: "chart.bar.fill", group: "Applications & Services"),
+        QuickLink(name: "Snipe-IT", subtitle: "Asset management", url: "https://assets.example.home", symbol: "shippingbox.fill", group: "Applications & Services"),
+        QuickLink(name: "Proxmox R720", subtitle: "Virtualization host", url: "https://r720.example.home", symbol: "server.rack", group: "Infrastructure & Network"),
+        QuickLink(name: "Proxmox R740", subtitle: "Compute host", url: "https://r740.example.home", symbol: "server.rack", group: "Infrastructure & Network"),
+        QuickLink(name: "Omada Controller", subtitle: "Network and Wi-Fi", url: "https://omada.example.home", symbol: "network", group: "Infrastructure & Network"),
+        QuickLink(name: "iDRAC R720", subtitle: "Hardware management", url: "https://idrac720.example.home", symbol: "gearshape.2.fill", group: "Infrastructure & Network"),
+        QuickLink(name: "iDRAC R740", subtitle: "Hardware management", url: "https://idrac740.example.home", symbol: "gearshape.2.fill", group: "Infrastructure & Network"),
+        QuickLink(name: "Tailscale", subtitle: "VPN and devices", url: "https://login.tailscale.com/admin/machines", symbol: "lock.shield.fill", group: "Infrastructure & Network"),
+        QuickLink(name: "Cloudflare", subtitle: "DNS and domains", url: "https://dash.cloudflare.com", symbol: "globe", group: "Infrastructure & Network"),
+        QuickLink(name: "DAX Stream", subtitle: "Streaming endpoint", url: "https://stream.example.home", symbol: "tv.fill", group: "DAX Platform"),
+        QuickLink(name: "DAX Certificate Authority", subtitle: "Internal CA", url: "https://ca.example.home", symbol: "lock.shield.fill", group: "DAX Platform"),
+    ]
+
+    static var ops: OpsResponse {
+        let now = Date()
+        return OpsResponse(
+            ups: [
+                UPSUnit(name: "Rack UPS (R740)", health: "online", battery: 100, load: 38, runtime: 1860, inputVoltage: 121, outputVoltage: 120),
+                UPSUnit(name: "Rack UPS (R720)", health: "online", battery: 97, load: 22, runtime: 2700, inputVoltage: 121, outputVoltage: 120),
+            ],
+            backups: BackupSummary(total: 8, current: 7, overdue: 1, missing: 0, archiveCount: 240, thresholdDays: 7, vms: [
+                BackupVM(vmid: 204, name: "win11-lab", status: "overdue", latestBackup: now.addingTimeInterval(-9 * 86_400), ageDays: 9, backupSize: 61e9, backupHost: "pve-r720"),
+            ]),
+            certificates: [
+                CertificateInfo(name: "Nextcloud", hostname: "cloud.example.home", expires: now.addingTimeInterval(23 * 86_400), days: 23),
+                CertificateInfo(name: "Home Assistant", hostname: "home.example.home", expires: now.addingTimeInterval(71 * 86_400), days: 71),
+                CertificateInfo(name: "Jellyfin", hostname: "media.example.home", expires: now.addingTimeInterval(64 * 86_400), days: 64),
+                CertificateInfo(name: "DAX gateway", hostname: "dax-gateway.tailnet.ts.net", expires: now.addingTimeInterval(80 * 86_400), days: 80),
+            ],
+            updated: now)
+    }
+
+    // MARK: Cameras
+
+    static let cameras: [FrigateCamera] = [
+        FrigateCamera(name: "front_door", label: "Front Door", online: true),
+        FrigateCamera(name: "driveway", label: "Driveway", online: true),
+        FrigateCamera(name: "backyard", label: "Backyard", online: true),
+        FrigateCamera(name: "garage", label: "Garage", online: false),
+    ]
+
+    static var cameraEvents: [CameraEvent] {
+        let now = Date()
+        return [
+            CameraEvent(id: "e1", camera: "front_door", label: "package", score: 0.91, startTime: now.addingTimeInterval(-25 * 60), hasSnapshot: false),
+            CameraEvent(id: "e2", camera: "driveway", label: "car", score: 0.88, startTime: now.addingTimeInterval(-70 * 60), hasSnapshot: false),
+            CameraEvent(id: "e3", camera: "front_door", label: "person", score: 0.94, startTime: now.addingTimeInterval(-72 * 60), hasSnapshot: false),
+            CameraEvent(id: "e4", camera: "backyard", label: "dog", score: 0.79, startTime: now.addingTimeInterval(-3 * 3600), hasSnapshot: false),
+        ]
+    }
+
+    // MARK: Lists
+
+    static var shopping: [ShoppingItem] {
+        [
+            ShoppingItem(name: "Butter", addedBy: "DAX", reason: "Fridge camera: almost empty", suggested: true),
+            ShoppingItem(name: "Orange juice", addedBy: "DAX", reason: "Fridge camera: last carton opened yesterday", suggested: true),
+            ShoppingItem(name: "Milk", addedBy: "DAX"),
+            ShoppingItem(name: "Eggs"),
+            ShoppingItem(name: "Coffee beans"),
+            ShoppingItem(name: "Paper towels", addedBy: "Alex"),
+            ShoppingItem(name: "Bread", done: true),
+        ]
+    }
+
+    // MARK: People
+
+    static var people: [DAXUser] {
+        let all = { (ids: [String]) -> [String: Bool] in Dictionary(uniqueKeysWithValues: ids.map { ($0, true) }) }
+        return [
+            DAXUser(firstName: "You", lastName: "", role: .owner, faceEnrolled: true, lastSeen: Date()),
+            DAXUser(firstName: "Alex", lastName: "Morgan", role: .member, photoSource: nil, faceEnrolled: true,
+                    permissions: all(["app.house", "app.cameras", "app.lists", "app.askdax", "app.inbox",
+                                      "camera.front_door", "camera.driveway", "camera.backyard",
+                                      "entity.lock.front_door", "entity.cover.garage_door",
+                                      "area.living_room", "area.kitchen", "area.bedroom"]),
+                    lastSeen: Date().addingTimeInterval(-3600)),
+            DAXUser(firstName: "Jordan", lastName: "Lee", role: .admin, faceEnrolled: false,
+                    permissions: all(["app.house", "app.cameras", "app.lists", "app.askdax", "app.inbox", "app.systems",
+                                      "camera.front_door", "camera.driveway", "camera.backyard", "camera.garage",
+                                      "entity.lock.front_door", "entity.cover.garage_door",
+                                      "area.living_room", "area.kitchen", "area.bedroom", "area.garage", "area.outside",
+                                      "node.pve-r720", "node.pve-r740", "node.pve-nuc"])),
+            DAXUser(firstName: "Sam", lastName: "Rivera", role: .guest, faceEnrolled: true,
+                    permissions: ["entity.lock.front_door": true],
+                    schedule: AccessSchedule(days: [7], startMinutes: 9 * 60, endMinutes: 18 * 60)),
+        ]
+    }
+
+    // MARK: Routines
+
+    /// The routines shown in a real (non-demo) install before the gateway provides its own.
+    static let defaultRoutines: [Routine] = [
+        Routine(id: "grocery", name: "Grocery reminder", detail: "When your shopping list has items, you get a notification as you pass a grocery store.",
+                trigger: "Passing a grocery store", icon: "cart.badge.clock", enabled: false, runsOnPhone: true),
+    ]
+
+    static var routines: [Routine] {
+        let now = Date()
+        return [
+            Routine(id: "briefing", name: "Morning briefing", detail: "Sends a summary of your day, home and systems to the Inbox.",
+                    trigger: "Every day at 07:00", icon: "sun.horizon.fill", enabled: true,
+                    log: [RoutineRun(date: now.addingTimeInterval(-2 * 3600), summary: "Sent briefing: 2 events, 1 service down, 1 overdue backup")]),
+            Routine(id: "leaving", name: "Leaving-home check", detail: "When you drive away, DAX checks doors, the garage and lights, and sends you a note if something's open. Changes still need your confirmation.",
+                    trigger: "When you leave home", icon: "figure.walk.departure", enabled: true,
+                    log: [RoutineRun(date: now.addingTimeInterval(-4 * 86_400), summary: "Garage door open: asked you, closed after confirmation")]),
+            Routine(id: "grocery", name: "Grocery reminder", detail: "When your shopping list has items, you get a notification as you pass a grocery store. Runs on your iPhone.",
+                    trigger: "Passing a grocery store", icon: "cart.badge.clock", enabled: false, runsOnPhone: true),
+            Routine(id: "fridge", name: "Fridge restock suggestions", detail: "The kitchen camera watches what's taken out of the fridge and suggests items for your list. You approve each one.",
+                    trigger: "Fridge camera sees an item running low", icon: "refrigerator.fill", enabled: true,
+                    log: [RoutineRun(date: now.addingTimeInterval(-6 * 3600), summary: "Suggested butter and orange juice")]),
+            Routine(id: "ups", name: "Power outage alert", detail: "Sends an urgent alert if a UPS switches to battery, with the remaining runtime.",
+                    trigger: "UPS on battery", icon: "bolt.trianglebadge.exclamationmark.fill", enabled: true),
+            Routine(id: "backups", name: "Backup watchdog", detail: "Checks every morning that each VM has a recent backup and tells you about overdue or missing ones.",
+                    trigger: "Every day at 06:30", icon: "externaldrive.badge.checkmark", enabled: true,
+                    log: [RoutineRun(date: now.addingTimeInterval(-3 * 3600), summary: "win11-lab overdue (9 days)")]),
+        ]
+    }
 
     static let home = HomeResponse(
         areas: ["Living Room", "Kitchen", "Bedroom", "Garage", "Outside"].map {

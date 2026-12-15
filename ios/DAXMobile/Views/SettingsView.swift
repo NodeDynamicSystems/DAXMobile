@@ -35,6 +35,15 @@ struct SettingsView: View {
                 Text("When on, each question includes your current location and the next three days of events and open reminders, sent only to your gateway.")
             }
 
+            Section("Household") {
+                NavigationLink { PeopleView() } label: {
+                    Label("People & Access", systemImage: "person.2.fill")
+                }
+                NavigationLink { RoutinesView() } label: {
+                    Label("Routines", systemImage: "sparkles")
+                }
+            }
+
             Section("Privacy") {
                 NavigationLink("Permissions & Privacy") {
                     DeviceDataAccessView(permissions: app.permissions)

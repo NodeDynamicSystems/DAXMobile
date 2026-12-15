@@ -55,7 +55,7 @@ Every push touching `ios/` compiles the app on GitHub's macOS runners (**Actions
 
 To get it on your iPhone through TestFlight, set up once:
 
-1. **App Store Connect → Apps → +**: create an iOS app with bundle ID `com.nodedynamicsystems.daxmobile` (register it under *Certificates, Identifiers & Profiles → Identifiers* first if it isn't offered).
+1. **App Store Connect → Apps → +**: create an iOS app with bundle ID `com.nodedynamics.DAXMobile` (register it under *Certificates, Identifiers & Profiles → Identifiers* first if it isn't offered).
 2. **App Store Connect → Users and Access → Integrations → App Store Connect API**: create a team key with the **Admin** role (cloud signing needs it). Download the `.p8` file.
 3. In this repo, **Settings → Secrets and variables → Actions**:
    - Variable `DAX_TEAM_ID`: your 10-character Team ID (developer.apple.com → Membership)

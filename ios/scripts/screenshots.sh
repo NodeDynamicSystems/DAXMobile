@@ -4,7 +4,7 @@
 set -euo pipefail
 APP="$1"
 OUT="$2"
-BUNDLE_ID=com.nodedynamicsystems.daxmobile
+BUNDLE_ID=com.nodedynamics.DAXMobile
 mkdir -p "$OUT"
 
 # Newest iOS runtime and an iPhone "Pro" (not Max) device type from it.

@@ -3,7 +3,7 @@ import Security
 
 /// Minimal Keychain wrapper for secrets such as the gateway API token.
 enum KeychainStore {
-    private static let service = "com.nodedynamicsystems.daxmobile"
+    private static let service = "com.nodedynamics.DAXMobile"
 
     static func set(_ value: String, for key: String) {
         let data = Data(value.utf8)

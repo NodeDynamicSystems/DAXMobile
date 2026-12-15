@@ -12,29 +12,32 @@ enum DemoMode {
     static var tab: Int { UserDefaults.standard.integer(forKey: "DAXTab") }
     static var screen: String? { isOn ? UserDefaults.standard.string(forKey: "DAXScreen") : nil }
 
+    /// Proxmox reports binary sizes: a 128 GB server is 128 GiB of bytes.
+    private static let gib = 1_073_741_824.0
+
     static let config = DAXServerConfig(baseURL: URL(string: "https://dax-gateway.tailnet.ts.net")!, token: "demo")
 
     static let health = GatewayHealth(status: "ok", version: "0.1.0", llm: true, proxmox: true, kuma: true)
 
     static let nodes: [ProxmoxNode] = [
-        ProxmoxNode(name: "pve-r720", status: "online", cpu: 0.07, memUsed: 41e9, memTotal: 128e9,
-                    diskUsed: 31e9, diskTotal: 94e9, uptime: 12 * 86_400 + 7 * 3600),
-        ProxmoxNode(name: "pve-r740", status: "online", cpu: 0.38, memUsed: 201e9, memTotal: 256e9,
-                    diskUsed: 58e9, diskTotal: 94e9, uptime: 36 * 86_400 + 2 * 3600),
+        ProxmoxNode(name: "pve-r720", status: "online", cpu: 0.07, memUsed: 41 * gib, memTotal: 128 * gib,
+                    diskUsed: 31 * gib, diskTotal: 94 * gib, uptime: 12 * 86_400 + 7 * 3600),
+        ProxmoxNode(name: "pve-r740", status: "online", cpu: 0.38, memUsed: 201 * gib, memTotal: 256 * gib,
+                    diskUsed: 58 * gib, diskTotal: 94 * gib, uptime: 36 * 86_400 + 2 * 3600),
         ProxmoxNode(name: "pve-nuc", status: "offline", cpu: 0, memUsed: 0, memTotal: 0,
                     diskUsed: 0, diskTotal: 0, uptime: 0),
     ]
 
     static let guests: [ProxmoxGuest] = [
-        guest(101, "uptime-kuma", "lxc", "pve-r720", "running", 0.01, 0.3e9, 1e9),
-        guest(102, "adguard", "lxc", "pve-r720", "running", 0.02, 0.2e9, 0.5e9),
-        guest(103, "dax-gateway", "lxc", "pve-r720", "running", 0.01, 0.15e9, 1e9),
-        guest(110, "home-assistant", "qemu", "pve-r720", "running", 0.04, 3.1e9, 4e9),
-        guest(200, "llama", "qemu", "pve-r740", "running", 0.71, 96e9, 128e9),
-        guest(201, "jellyfin", "qemu", "pve-r740", "running", 0.12, 6.4e9, 8e9),
-        guest(202, "nextcloud", "qemu", "pve-r740", "running", 0.03, 5.2e9, 8e9),
-        guest(203, "frigate", "lxc", "pve-r740", "stopped", 0, 0, 8e9),
-        guest(204, "win11-lab", "qemu", "pve-r740", "stopped", 0, 0, 16e9),
+        guest(101, "uptime-kuma", "lxc", "pve-r720", "running", 0.01, 0.3 * gib, 1 * gib),
+        guest(102, "adguard", "lxc", "pve-r720", "running", 0.02, 0.2 * gib, 0.5 * gib),
+        guest(103, "dax-gateway", "lxc", "pve-r720", "running", 0.01, 0.15 * gib, 1 * gib),
+        guest(110, "home-assistant", "qemu", "pve-r720", "running", 0.04, 3.1 * gib, 4 * gib),
+        guest(200, "llama", "qemu", "pve-r740", "running", 0.71, 96 * gib, 128 * gib),
+        guest(201, "jellyfin", "qemu", "pve-r740", "running", 0.12, 6.4 * gib, 8 * gib),
+        guest(202, "nextcloud", "qemu", "pve-r740", "running", 0.03, 5.2 * gib, 8 * gib),
+        guest(203, "frigate", "lxc", "pve-r740", "stopped", 0, 0, 8 * gib),
+        guest(204, "win11-lab", "qemu", "pve-r740", "stopped", 0, 0, 16 * gib),
     ]
 
     static let monitors: [Monitor] = [

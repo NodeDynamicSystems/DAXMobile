@@ -11,11 +11,8 @@ struct LockView: View {
             VStack(spacing: 28) {
                 Spacer()
                 DAXRing(size: 170, pulse: pulse)
-                VStack(spacing: 6) {
-                    Text("DAX").font(.system(size: 34, weight: .semibold, design: .rounded))
-                    Text("Precision. Privacy. Performance.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
+                Text("Precision. Privacy. Performance.")
+                    .font(.footnote).foregroundStyle(.secondary)
                 Spacer()
                 if failed {
                     Text("Authentication failed").font(.footnote).foregroundStyle(.red)

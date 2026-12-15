@@ -36,6 +36,8 @@ struct AskDAXView: View {
                     .padding()
                 }
                 .scrollDismissesKeyboard(.interactively)
+                .defaultScrollAnchor(.bottom)
+                .onAppear { proxy.scrollTo(app.chat.last?.id, anchor: .bottom) }
                 .onChange(of: app.chat.count) { _, _ in
                     withAnimation { proxy.scrollTo(app.chat.last?.id, anchor: .bottom) }
                 }

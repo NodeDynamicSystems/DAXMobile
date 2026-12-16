@@ -37,8 +37,8 @@ struct InboxView: View {
         VStack(spacing: 0) {
             Picker("Show", selection: $segment) {
                 Text("Messages").tag(0)
-                Text("Lists").tag(1)
-                Text("Alerts").tag(2)
+                if app.can("app.lists") { Text("Lists").tag(1) }
+                if app.can("app.systems") { Text("Alerts").tag(2) }
             }
             .pickerStyle(.segmented)
             .padding(.horizontal)

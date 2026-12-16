@@ -4,6 +4,7 @@ struct PairingView: View {
     @EnvironmentObject var app: DAXAppState
     @State private var address = ""
     @State private var token = ""
+    @State private var mode = 0          // 0: invite, 1: owner
     @State private var connecting = false
     @State private var error: String?
 
@@ -19,17 +20,35 @@ struct PairingView: View {
             }
 
             Section {
+                Picker("Sign in", selection: $mode) {
+                    Text("I have an invite").tag(0)
+                    Text("I'm the owner").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .listRowBackground(Color.clear)
+            }
+
+            Section {
                 TextField("dax-gateway.tailnet.ts.net", text: $address)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
-                SecureField("API token", text: $token)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                if mode == 0 {
+                    TextField("Invite code", text: $token)
+                        .textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled()
+                        .font(.body.monospaced())
+                } else {
+                    SecureField("API token", text: $token)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
             } header: {
                 Text("DAX gateway")
             } footer: {
-                Text("Use the gateway's Tailscale name or address. Without a scheme, https:// is assumed; type http:// explicitly for a plain-HTTP address on your tailnet or LAN. The token is the DAX_API_TOKEN from the gateway's .env file and is stored only in this iPhone's Keychain.")
+                Text(mode == 0
+                     ? "Open the invite link you were sent, or scan its QR code with the Camera app, and this fills in by itself. You'll only see what the owner allowed."
+                     : "Use the gateway's Tailscale name or address. The token is the DAX_API_TOKEN from the gateway's .env file and is stored only in this iPhone's Keychain.")
             }
 
             if let error {
@@ -42,7 +61,7 @@ struct PairingView: View {
                 } label: {
                     HStack {
                         Spacer()
-                        if connecting { ProgressView() } else { Text("Pair with DAX").bold() }
+                        if connecting { ProgressView() } else { Text(mode == 0 ? "Join" : "Pair with DAX").bold() }
                         Spacer()
                     }
                 }
@@ -64,13 +83,29 @@ struct PairingView: View {
             }
         }
         .navigationTitle("Pair device")
+        .onAppear(perform: fillFromLink)
+        .onChange(of: app.pendingJoin) { _, _ in fillFromLink() }
+    }
+
+    /// A daxmobile://join link fills in the form and joins straight away.
+    private func fillFromLink() {
+        guard let join = app.pendingJoin else { return }
+        app.pendingJoin = nil
+        mode = 0
+        address = join.server
+        token = join.code
+        Task { await connect() }
     }
 
     private func connect() async {
         connecting = true
         error = nil
         do {
-            try await app.pair(address: address, token: token)
+            if mode == 0 {
+                try await app.join(address: address, code: token)
+            } else {
+                try await app.pair(address: address, token: token)
+            }
         } catch {
             self.error = "Couldn't connect: \(error.localizedDescription)"
         }

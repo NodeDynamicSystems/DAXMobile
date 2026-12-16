@@ -42,7 +42,7 @@ struct CamerasView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                if app.cameras.isEmpty {
+                if app.visibleCameras.isEmpty {
                     ContentUnavailableView {
                         Label("No cameras yet", systemImage: "video.slash")
                     } description: {
@@ -50,13 +50,14 @@ struct CamerasView: View {
                     }
                     .padding(.top, 40)
                 }
-                ForEach(app.cameras) { camera in
+                ForEach(app.visibleCameras) { camera in
                     CameraTile(camera: camera)
                         .onTapGesture { selected = camera }
                 }
-                if !app.cameraEvents.isEmpty {
+                let events = app.cameraEvents.filter { e in app.visibleCameras.contains { $0.name == e.camera } }
+                if !events.isEmpty {
                     SectionHeader("Recent detections")
-                    ForEach(app.cameraEvents.prefix(12)) { event in
+                    ForEach(events.prefix(12)) { event in
                         CameraEventRow(event: event, cameraName: name(of: event.camera))
                     }
                 }

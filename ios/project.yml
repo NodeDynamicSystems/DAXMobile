@@ -39,6 +39,10 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         ITSAppUsesNonExemptEncryption: false
+        CFBundleURLTypes:
+          - CFBundleURLName: com.nodedynamics.DAXMobile.join
+            CFBundleURLSchemes:
+              - daxmobile
         UILaunchScreen:
           UIColorName: LaunchBackground
         UISupportedInterfaceOrientations:

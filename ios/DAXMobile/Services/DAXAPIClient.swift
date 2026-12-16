@@ -5,6 +5,7 @@ enum DAXAPIError: LocalizedError {
     case unauthorized
     case invalidResponse
     case invalidAddress
+    case forbidden
 
     var errorDescription: String? {
         switch self {
@@ -12,6 +13,7 @@ enum DAXAPIError: LocalizedError {
         case .badStatus(let code, let body): return "Gateway error \(code): \(body)"
         case .invalidResponse: return "Unexpected response from the gateway."
         case .invalidAddress: return "That address doesn't look like a valid URL."
+        case .forbidden: return "You don't have access to this."
         }
     }
 }
@@ -56,6 +58,42 @@ final class DAXAPIClient {
 
     func inbox() async throws -> InboxResponse { try await get("/api/inbox") }
     func ops() async throws -> OpsResponse { try await get("/api/ops") }
+
+    // People & sign-in
+    func me() async throws -> MeResponse { try await send("GET", "/api/me", body: Optional<String>.none, raw: true) }
+    func users() async throws -> UsersResponse { try await send("GET", "/api/users", body: Optional<String>.none, raw: true) }
+
+    func saveUser(_ user: DAXUser) async throws -> DAXUser {
+        try await send("PUT", "/api/users/\(user.id)", body: user, raw: true)
+    }
+
+    func deleteUser(id: String) async throws {
+        let _: EmptyResponse = try await send("DELETE", "/api/users/\(id)", body: Optional<String>.none)
+    }
+
+    func invite(userID: String) async throws -> InviteResponse {
+        try await send("POST", "/api/users/\(userID)/invite", body: Optional<String>.none, raw: true)
+    }
+
+    func signOutEverywhere(userID: String) async throws {
+        let _: EmptyResponse = try await send("POST", "/api/users/\(userID)/signout", body: Optional<String>.none)
+    }
+
+    /// First sign-in with an invite code. Needs no token, so it's static.
+    static func redeem(baseURL: URL, code: String, deviceName: String) async throws -> RedeemResponse {
+        var request = URLRequest(url: baseURL.appendingPathComponent("/api/auth/redeem"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["code": code, "device_name": deviceName])
+        request.timeoutInterval = 20
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw DAXAPIError.invalidResponse }
+        if http.statusCode == 401 { throw DAXAPIError.badStatus(401, "That invite code is wrong, used or expired.") }
+        guard (200..<300).contains(http.statusCode) else {
+            throw DAXAPIError.badStatus(http.statusCode, String(data: data.prefix(300), encoding: .utf8) ?? "")
+        }
+        return try rawDecoder.decode(RedeemResponse.self, from: data)
+    }
     func lists() async throws -> ListsResponse { try await get("/api/lists") }
 
     func saveList(_ list: DAXList) async throws {
@@ -119,25 +157,39 @@ final class DAXAPIClient {
         try await send("GET", path, body: Optional<String>.none)
     }
 
-    private func send<T: Decodable, B: Encodable>(_ method: String, _ path: String, body: B?, timeout: TimeInterval = 20) async throws -> T {
+    /// Coders without key conversion, for types whose keys are spelled out (e.g. people, whose
+    /// permission keys like "area.living_room" must not be camel-cased).
+    private static let rawDecoder: JSONDecoder = {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .secondsSince1970
+        return d
+    }()
+    private static let rawEncoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.dateEncodingStrategy = .secondsSince1970
+        return e
+    }()
+
+    private func send<T: Decodable, B: Encodable>(_ method: String, _ path: String, body: B?, timeout: TimeInterval = 20, raw: Bool = false) async throws -> T {
         var request = URLRequest(url: config.baseURL.appendingPathComponent(path))
         request.httpMethod = method
         request.timeoutInterval = timeout
         request.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let body {
-            request.httpBody = try encoder.encode(body)
+            request.httpBody = try (raw ? Self.rawEncoder : encoder).encode(body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw DAXAPIError.invalidResponse }
-        if http.statusCode == 401 || http.statusCode == 403 { throw DAXAPIError.unauthorized }
+        if http.statusCode == 401 { throw DAXAPIError.unauthorized }
+        if http.statusCode == 403 { throw DAXAPIError.forbidden }
         guard (200..<300).contains(http.statusCode) else {
             throw DAXAPIError.badStatus(http.statusCode, String(data: data.prefix(300), encoding: .utf8) ?? "")
         }
         if T.self == EmptyResponse.self, data.isEmpty || data == Data("null".utf8) {
             return EmptyResponse() as! T
         }
-        return try decoder.decode(T.self, from: data)
+        return try (raw ? Self.rawDecoder : decoder).decode(T.self, from: data)
     }
 }

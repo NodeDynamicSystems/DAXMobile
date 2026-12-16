@@ -11,6 +11,7 @@ struct DAXMobileApp: App {
                 .environmentObject(appState)
                 .preferredColorScheme(.dark)
                 .tint(DAXTheme.accent)
+                .onOpenURL { appState.handle($0) }
         }
         .onChange(of: scenePhase) { _, phase in
             // Re-lock whenever the app leaves the foreground.
@@ -50,6 +51,8 @@ struct RootView: View {
                 NavigationStack { PersonEditorView(user: app.people.first { $0.role == .guest } ?? app.people[0]) }
             } else if DemoMode.screen == "list", let list = app.lists.first {
                 NavigationStack { ListDetailView(listID: list.id) }
+            } else if DemoMode.screen == "invite", let user = app.people.first(where: { $0.id == "alex" }) {
+                NavigationStack { InviteView(user: user) }
             } else if DemoMode.screen == "routines" {
                 NavigationStack { RoutinesView() }
             } else if DemoMode.screen == "history" {
@@ -79,19 +82,25 @@ struct MainTabView: View {
             NavigationStack { HomeView() }
                 .tabItem { Label("Overview", systemImage: "square.grid.2x2.fill") }
                 .tag(0)
-            NavigationStack { HouseTabView() }
-                .tabItem { Label("House", systemImage: "house.fill") }
-                .tag(1)
-            NavigationStack { AskDAXView() }
-                .tabItem { Label("Ask DAX", systemImage: "bubble.left.and.text.bubble.right.fill") }
-                .tag(2)
+            if app.can("app.house") || app.can("app.cameras") {
+                NavigationStack { HouseTabView() }
+                    .tabItem { Label("House", systemImage: "house.fill") }
+                    .tag(1)
+            }
+            if app.can("app.askdax") {
+                NavigationStack { AskDAXView() }
+                    .tabItem { Label("Ask DAX", systemImage: "bubble.left.and.text.bubble.right.fill") }
+                    .tag(2)
+            }
             NavigationStack { InboxView() }
                 .tabItem { Label("Inbox", systemImage: "tray.fill") }
                 .badge(app.unreadCount)
                 .tag(3)
-            NavigationStack { SystemsView() }
-                .tabItem { Label("Systems", systemImage: "server.rack") }
-                .tag(4)
+            if app.can("app.systems") {
+                NavigationStack { SystemsView() }
+                    .tabItem { Label("Systems", systemImage: "server.rack") }
+                    .tag(4)
+            }
         }
         .task {
             // Poll while the tab view is on screen.

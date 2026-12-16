@@ -284,20 +284,20 @@ enum DemoMode {
     static var people: [DAXUser] {
         let all = { (ids: [String]) -> [String: Bool] in Dictionary(uniqueKeysWithValues: ids.map { ($0, true) }) }
         return [
-            DAXUser(firstName: "You", lastName: "", role: .owner, faceEnrolled: true, lastSeen: Date()),
-            DAXUser(firstName: "Alex", lastName: "Morgan", role: .member, photoSource: nil, faceEnrolled: true,
+            DAXUser(id: "owner", firstName: "You", lastName: "", role: .owner, faceEnrolled: true, lastSeen: Date()),
+            DAXUser(id: "alex", firstName: "Alex", lastName: "Morgan", role: .member, photoSource: nil, faceEnrolled: true,
                     permissions: all(["app.house", "app.cameras", "app.lists", "app.askdax", "app.inbox",
                                       "camera.front_door", "camera.driveway", "camera.backyard",
                                       "entity.lock.front_door", "entity.cover.garage_door",
                                       "area.living_room", "area.kitchen", "area.bedroom"]),
                     lastSeen: Date().addingTimeInterval(-3600)),
-            DAXUser(firstName: "Jordan", lastName: "Lee", role: .admin, faceEnrolled: false,
+            DAXUser(id: "jordan", firstName: "Jordan", lastName: "Lee", role: .admin, faceEnrolled: false,
                     permissions: all(["app.house", "app.cameras", "app.lists", "app.askdax", "app.inbox", "app.systems",
                                       "camera.front_door", "camera.driveway", "camera.backyard", "camera.garage",
                                       "entity.lock.front_door", "entity.cover.garage_door",
                                       "area.living_room", "area.kitchen", "area.bedroom", "area.garage", "area.outside",
                                       "node.pve-r720", "node.pve-r740", "node.pve-nuc"])),
-            DAXUser(firstName: "Sam", lastName: "Rivera", role: .guest, faceEnrolled: true,
+            DAXUser(id: "sam", firstName: "Sam", lastName: "Rivera", role: .guest, faceEnrolled: true,
                     permissions: ["entity.lock.front_door": true],
                     schedule: AccessSchedule(days: [7], startMinutes: 9 * 60, endMinutes: 18 * 60)),
         ]

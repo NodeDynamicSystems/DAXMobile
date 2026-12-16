@@ -19,30 +19,32 @@ struct HomeView: View {
                     ConnectionBanner(message: error)
                 }
 
+                if app.can("app.systems") {
                 LazyVGrid(columns: columns, spacing: 12) {
-                    StatTile(title: "Nodes",
-                             value: app.summary.map { "\($0.nodesOnline)/\($0.nodesTotal)" } ?? "–",
-                             caption: "online",
-                             systemImage: "server.rack",
-                             tint: tint(ok: app.summary.map { $0.nodesOnline == $0.nodesTotal }))
-                    StatTile(title: "Guests",
-                             value: app.summary.map { "\($0.guestsRunning)/\($0.guestsTotal)" } ?? "–",
-                             caption: "VMs and containers running",
-                             systemImage: "shippingbox.fill",
-                             tint: DAXTheme.accent)
-                    StatTile(title: "Services",
-                             value: app.summary.map { "\($0.monitorsUp)/\($0.monitorsTotal)" } ?? "–",
-                             caption: "Uptime Kuma monitors up",
-                             systemImage: "waveform.path.ecg",
-                             tint: tint(ok: app.summary.map { $0.monitorsUp == $0.monitorsTotal }))
-                    StatTile(title: "Alerts",
-                             value: "\(app.activeAlerts.count)",
-                             caption: "unacknowledged",
-                             systemImage: "bell.badge.fill",
-                             tint: app.activeAlerts.isEmpty ? .green : .red)
+                        StatTile(title: "Nodes",
+                                 value: app.summary.map { "\($0.nodesOnline)/\($0.nodesTotal)" } ?? "–",
+                                 caption: "online",
+                                 systemImage: "server.rack",
+                                 tint: tint(ok: app.summary.map { $0.nodesOnline == $0.nodesTotal }))
+                        StatTile(title: "Guests",
+                                 value: app.summary.map { "\($0.guestsRunning)/\($0.guestsTotal)" } ?? "–",
+                                 caption: "VMs and containers running",
+                                 systemImage: "shippingbox.fill",
+                                 tint: DAXTheme.accent)
+                        StatTile(title: "Services",
+                                 value: app.summary.map { "\($0.monitorsUp)/\($0.monitorsTotal)" } ?? "–",
+                                 caption: "Uptime Kuma monitors up",
+                                 systemImage: "waveform.path.ecg",
+                                 tint: tint(ok: app.summary.map { $0.monitorsUp == $0.monitorsTotal }))
+                        StatTile(title: "Alerts",
+                                 value: "\(app.activeAlerts.count)",
+                                 caption: "unacknowledged",
+                                 systemImage: "bell.badge.fill",
+                                 tint: app.activeAlerts.isEmpty ? .green : .red)
+                    }
                 }
 
-                intelligenceCard
+                if app.can("app.systems") { intelligenceCard }
 
                 if let briefing = app.inbox.first(where: { $0.kind == "briefing" }) {
                     Button { app.selectedTab = 3 } label: {
@@ -65,14 +67,26 @@ struct HomeView: View {
                     .buttonStyle(.plain)
                 }
 
-                if let home = app.home { HouseSummaryCard(home: home) }
+                if app.can("app.house"), let home = app.visibleHome { HouseSummaryCard(home: home) }
 
-                if !problemMonitors.isEmpty {
+                if let user = app.me, !app.isOwner, !DemoMode.isOn {
+                    Label("Signed in as \(user.fullName)", systemImage: "person.crop.circle")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if DemoMode.isOn, let user = app.viewAs {
+                    Label("Previewing as \(user.fullName) (\(user.role.title))", systemImage: "eye")
+                        .font(.footnote)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.orange.opacity(0.18), in: RoundedRectangle(cornerRadius: 12))
+                }
+
+                if app.can("app.systems") && !problemMonitors.isEmpty {
                     SectionHeader("Services needing attention")
                     ForEach(problemMonitors) { MonitorRow(monitor: $0) }
                 }
 
-                if !app.activeAlerts.isEmpty {
+                if app.can("app.systems") && !app.activeAlerts.isEmpty {
                     SectionHeader("Latest alerts")
                     ForEach(app.activeAlerts.prefix(3)) { AlertRow(alert: $0) }
                 }

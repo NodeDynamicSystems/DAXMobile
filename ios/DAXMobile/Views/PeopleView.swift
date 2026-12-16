@@ -1,10 +1,11 @@
 import SwiftUI
 import PhotosUI
+import CoreImage.CIFilterBuiltins
 
 // MARK: - Models
 
 struct DAXUser: Codable, Identifiable, Hashable {
-    var id = UUID()
+    var id = UUID().uuidString
     var firstName: String
     var lastName: String
     var role: Role = .member
@@ -16,6 +17,15 @@ struct DAXUser: Codable, Identifiable, Hashable {
     var active = true
     var createdAt = Date()
     var lastSeen: Date? = nil
+    var devices: Int? = nil          // signed-in phones (from the gateway)
+
+    // Spelled out (snake_case) because the gateway uses these names and the API client
+    // decodes people without key conversion, so permission keys stay exactly as written.
+    enum CodingKeys: String, CodingKey {
+        case id, role, photo, permissions, schedule, active, devices
+        case firstName = "first_name", lastName = "last_name", photoSource = "photo_source"
+        case faceEnrolled = "face_enrolled", createdAt = "created_at", lastSeen = "last_seen"
+    }
 
     enum Role: String, Codable, CaseIterable, Identifiable {
         case owner, admin, member, guest, custom
@@ -45,6 +55,16 @@ struct AccessSchedule: Codable, Hashable {
     var days: Set<Int> = [1, 2, 3, 4, 5, 6, 7]      // Calendar weekday numbers, 1 = Sunday
     var startMinutes = 8 * 60
     var endMinutes = 20 * 60
+
+    enum CodingKeys: String, CodingKey {
+        case days, startMinutes = "start_minutes", endMinutes = "end_minutes"
+    }
+
+    func contains(_ date: Date = Date()) -> Bool {
+        let parts = Calendar.current.dateComponents([.weekday, .hour, .minute], from: date)
+        let minutes = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+        return days.contains(parts.weekday ?? 0) && minutes >= startMinutes && minutes < endMinutes
+    }
 }
 
 /// One thing a person can be allowed to see or use.
@@ -153,6 +173,7 @@ struct PersonEditorView: View {
     @State var user: DAXUser
     @State private var photoItem: PhotosPickerItem?
     @State private var confirmRemove = false
+    @State private var showInvite = false
 
     private var isOwner: Bool { user.role == .owner }
     private var isNew: Bool { !app.people.contains { $0.id == user.id } }
@@ -235,9 +256,29 @@ struct PersonEditorView: View {
                 }
 
                 Section {
+                    Button {
+                        app.savePerson(user)
+                        showInvite = true
+                    } label: {
+                        Label("Invite to DAXMobile", systemImage: "qrcode")
+                    }
+                    .disabled(user.firstName.trimmingCharacters(in: .whitespaces).isEmpty)
+                    if let devices = user.devices, devices > 0 {
+                        LabeledContent("Signed-in devices", value: "\(devices)")
+                        Button("Sign out on all devices", role: .destructive) {
+                            Task { await app.signOutEverywhere(user) }
+                        }
+                    }
+                } header: {
+                    Text("Sign-in")
+                } footer: {
+                    Text("They open the invite on their phone (or scan the QR code with the Camera app) and sign in once. Their app then shows only what you allowed above.")
+                }
+
+                Section {
                     Toggle("Access active", isOn: $user.active)
                 } footer: {
-                    Text("Turn off to suspend everything for this person without deleting them.")
+                    Text("Turn off to suspend everything for this person without deleting them. They're signed out immediately.")
                 }
 
                 if !isNew {
@@ -272,6 +313,9 @@ struct PersonEditorView: View {
             }
         } message: {
             Text("They lose access immediately. Their face data is deleted from your server.")
+        }
+        .sheet(isPresented: $showInvite) {
+            NavigationStack { InviteView(user: user) }
         }
         .onChange(of: photoItem) { _, item in
             Task {
@@ -341,5 +385,131 @@ extension UIImage {
             draw(in: CGRect(x: -crop.minX * side / edge, y: -crop.minY * side / edge,
                             width: size.width * side / edge, height: size.height * side / edge))
         }
+    }
+}
+
+
+extension DAXUser {
+    /// Tolerant decoding: the gateway leaves out app-only fields like createdAt.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        firstName = (try? c.decode(String.self, forKey: .firstName)) ?? ""
+        lastName = (try? c.decode(String.self, forKey: .lastName)) ?? ""
+        role = (try? c.decode(Role.self, forKey: .role)) ?? .member
+        photo = try? c.decode(Data.self, forKey: .photo)
+        photoSource = try? c.decode(String.self, forKey: .photoSource)
+        faceEnrolled = (try? c.decode(Bool.self, forKey: .faceEnrolled)) ?? false
+        permissions = (try? c.decode([String: Bool].self, forKey: .permissions)) ?? [:]
+        schedule = try? c.decode(AccessSchedule.self, forKey: .schedule)
+        active = (try? c.decode(Bool.self, forKey: .active)) ?? true
+        createdAt = (try? c.decode(Date.self, forKey: .createdAt)) ?? Date()
+        lastSeen = try? c.decode(Date.self, forKey: .lastSeen)
+        devices = try? c.decode(Int.self, forKey: .devices)
+    }
+}
+
+/// What the gateway says about whoever is signed in on this phone.
+struct MeResponse: Decodable {
+    let user: DAXUser
+    let isOwner: Bool
+    let withinSchedule: Bool
+    enum CodingKeys: String, CodingKey { case user, isOwner = "is_owner", withinSchedule = "within_schedule" }
+}
+
+struct UsersResponse: Decodable { let users: [DAXUser] }
+
+struct InviteResponse: Decodable {
+    let code: String
+    let expiresAt: Date
+    enum CodingKeys: String, CodingKey { case code, expiresAt = "expires_at" }
+}
+
+struct RedeemResponse: Decodable { let token: String; let user: DAXUser }
+
+
+// MARK: - Invite
+
+struct InviteView: View {
+    @EnvironmentObject var app: DAXAppState
+    @Environment(\.dismiss) private var dismiss
+    let user: DAXUser
+    @State private var invite: (code: String, link: URL, expires: Date)?
+    @State private var error: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 18) {
+                if let invite {
+                    Text("Invite \(user.firstName)").font(.title2.bold())
+                    QRCodeView(text: invite.link.absoluteString)
+                        .frame(width: 220, height: 220)
+                        .padding(12)
+                        .background(Color.white, in: RoundedRectangle(cornerRadius: 16))
+                    Text(formatted(invite.code))
+                        .font(.system(.title2, design: .monospaced).weight(.semibold))
+                        .textSelection(.enabled)
+                    Text("Single use · expires \(invite.expires.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.caption).foregroundStyle(.secondary)
+                    ShareLink(item: invite.link,
+                              message: Text("Here's your DAXMobile invite. Install DAXMobile from the TestFlight link I sent, then open this.")) {
+                        Label("Share invite", systemImage: "square.and.arrow.up")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        step("1", "Install the DAXMobile app from your TestFlight invite.")
+                        step("2", "Join your Tailscale network (accept the shared DAX gateway).")
+                        step("3", "Scan this code with the Camera app, or open the shared link.")
+                    }
+                    .font(.footnote)
+                    .padding()
+                    .background(DAXTheme.card, in: RoundedRectangle(cornerRadius: 14))
+                } else if let error {
+                    ContentUnavailableView("Couldn't create the invite", systemImage: "exclamationmark.triangle",
+                                           description: Text(error))
+                } else {
+                    ProgressView("Creating invite…").padding(.top, 60)
+                }
+            }
+            .padding()
+        }
+        .navigationTitle("Invite")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { Button("Done") { dismiss() } }
+        .task {
+            do { invite = try await app.makeInvite(for: user) } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func formatted(_ code: String) -> String {
+        code.count == 10 ? "\(code.prefix(5))-\(code.suffix(5))" : code
+    }
+
+    private func step(_ number: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(number).font(.caption.bold()).frame(width: 20, height: 20).background(DAXTheme.accent.opacity(0.3), in: Circle())
+            Text(text)
+        }
+    }
+}
+
+struct QRCodeView: View {
+    let text: String
+
+    var body: some View {
+        if let image = Self.make(text) {
+            Image(uiImage: image).interpolation(.none).resizable().scaledToFit()
+        }
+    }
+
+    static func make(_ text: String) -> UIImage? {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(text.utf8)
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 10, y: 10)),
+              let cg = CIContext().createCGImage(output, from: output.extent) else { return nil }
+        return UIImage(cgImage: cg)
     }
 }

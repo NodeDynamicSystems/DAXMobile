@@ -14,7 +14,7 @@ struct HouseView: View {
                 if let error = app.homeError {
                     ConnectionBanner(message: error)
                 }
-                if let home = app.home {
+                if let home = app.visibleHome {
                     areaPicker(home)
                     ForEach(sections(home), id: \.name) { section in
                         if selectedArea == nil { SectionHeader(section.name) }

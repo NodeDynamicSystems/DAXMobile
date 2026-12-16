@@ -164,7 +164,7 @@ struct WhosHomeCard: View {
 @MainActor
 final class HomePresence: NSObject, ObservableObject {
     static let enabledKey = "dax.presence.enabled"
-    private static let regionID = "dax-home"
+    nonisolated private static let regionID = "dax-home"
 
     @Published private(set) var enabled = UserDefaults.standard.bool(forKey: HomePresence.enabledKey)
     @Published private(set) var hasHome = false

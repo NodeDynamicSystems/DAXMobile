@@ -69,8 +69,8 @@ final class DAXAppState: ObservableObject {
     /// Each previewed person gets their own sample Inbox, lists and Ask DAX history.
     private func loadPersonDemoData() {
         let id = viewAs?.id ?? "owner"
-        inbox = LocalStore.load([InboxItem].self, "inbox") ?? DemoMode.inbox(for: "owner")(for: id)
-        lists = LocalStore.load([DAXList].self, "lists") ?? DemoMode.lists(for: "owner")(for: id)
+        inbox = LocalStore.load([InboxItem].self, "inbox") ?? DemoMode.inbox(for: id)
+        lists = LocalStore.load([DAXList].self, "lists") ?? DemoMode.lists(for: id)
         conversations = LocalStore.load([Conversation].self, "conversations") ?? DemoMode.conversations(for: id)
         chat = []
         currentConversationID = nil

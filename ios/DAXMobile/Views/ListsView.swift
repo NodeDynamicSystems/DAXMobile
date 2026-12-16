@@ -90,12 +90,16 @@ struct ListsOverview: View {
                                            description: Text("Lists DAX makes for you appear here. Ask DAX to start one, or tap New list."))
                         .padding(.top, 40)
                 }
-                ForEach(app.lists.sorted { $0.updatedAt > $1.updatedAt }) { list in
-                    NavigationLink(value: ListRoute(id: list.id)) { ListCard(list: list) }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            Button("Delete list", systemImage: "trash", role: .destructive) { app.deleteList(list) }
-                        }
+                let sorted = app.lists.sorted { $0.updatedAt > $1.updatedAt }
+                let mine = sorted.filter { app.ownsList($0) && !$0.isShared }
+                let shared = sorted.filter { !app.ownsList($0) || $0.isShared }
+                if !mine.isEmpty {
+                    if !shared.isEmpty { SectionHeader("Just me") }
+                    ForEach(mine) { listLink($0) }
+                }
+                if !shared.isEmpty {
+                    SectionHeader("Shared")
+                    ForEach(shared) { listLink($0) }
                 }
                 Button {
                     creating = true
@@ -108,9 +112,9 @@ struct ListsOverview: View {
 
                 Toggle(isOn: Binding(get: { app.places.enabled }, set: { app.setPlaceReminders($0) })) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Remind me near places")
+                        Text("Let DAX nudge me near places")
                         Text(app.places.enabled ? app.places.status
-                             : "Lists with a place remind you when you pass one. Works without your server.")
+                             : "Your phone tells DAX when you pass a store it cares about. DAX decides whether to say anything.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -122,6 +126,16 @@ struct ListsOverview: View {
         .sheet(isPresented: $creating) {
             NavigationStack { NewListView() }
         }
+    }
+
+    private func listLink(_ list: DAXList) -> some View {
+        NavigationLink(value: ListRoute(id: list.id)) { ListCard(list: list) }
+            .buttonStyle(.plain)
+            .contextMenu {
+                if app.ownsList(list) {
+                    Button("Delete list", systemImage: "trash", role: .destructive) { app.deleteList(list) }
+                }
+            }
     }
 }
 
@@ -254,12 +268,12 @@ struct ListDetailView: View {
                         Text("None").tag(PlaceKind?.none)
                         ForEach(PlaceKind.allCases) { Label($0.title, systemImage: $0.icon).tag(PlaceKind?.some($0)) }
                     } label: {
-                        Label("Remind me near", systemImage: "location")
+                        Label("Needs", systemImage: "location")
                     }
                 } footer: {
                     Text(list.createdBy == "DAX"
-                         ? "DAX made this list and keeps it up to date. You can change anything."
-                         : "DAX can see and update this list too.")
+                         ? "DAX made this list and keeps it up to date. When you pass this kind of place, DAX decides whether to remind you."
+                         : "DAX can see and update this list too, and may remind you when you pass this kind of place.")
                 }
 
                 if app.ownsList(list) {
@@ -343,13 +357,27 @@ struct NewListView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var title = ""
     @State private var place: PlaceKind?
+    @State private var sharedWith: Set<String> = []
 
     var body: some View {
         Form {
             TextField("List name", text: $title)
-            Picker("Remind me near", selection: $place) {
+            Picker("Needs", selection: $place) {
                 Text("None").tag(PlaceKind?.none)
                 ForEach(PlaceKind.allCases) { Text($0.title).tag(PlaceKind?.some($0)) }
+            }
+            if !app.shareablePeople.isEmpty {
+                Section {
+                    ForEach(app.shareablePeople) { person in
+                        Toggle(person.name, isOn: Binding(
+                            get: { sharedWith.contains(person.id) },
+                            set: { if $0 { sharedWith.insert(person.id) } else { sharedWith.remove(person.id) } }))
+                    }
+                } header: {
+                    Text("Share with")
+                } footer: {
+                    Text(sharedWith.isEmpty ? "Only you can see this list." : "They can see and edit it too.")
+                }
             }
         }
         .navigationTitle("New list")
@@ -358,7 +386,7 @@ struct NewListView: View {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Create") {
-                    app.createList(title.trimmingCharacters(in: .whitespaces), place: place)
+                    app.createList(title.trimmingCharacters(in: .whitespaces), place: place, sharedWith: sharedWith.sorted())
                     dismiss()
                 }
                 .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -369,9 +397,8 @@ struct NewListView: View {
 
 // MARK: - Place reminders
 
-/// Watches the nearest places of each kind your lists care about (iOS lets an app watch about
-/// 20 places at once) and notifies you on arrival if a matching list has items left.
-/// Runs entirely on the phone, so it works while your server is offline.
+/// Watches the nearest places of each kind DAX cares about (iOS lets an app watch about 20
+/// places at once). On arrival it asks DAX, which decides whether a notification is worth it.
 @MainActor
 final class PlaceMonitor: NSObject, ObservableObject {
     static let enabledKey = "dax.places.enabled"
@@ -382,8 +409,10 @@ final class PlaceMonitor: NSObject, ObservableObject {
     @Published private(set) var watchedCount = 0
     @Published private(set) var lastError: String?
 
-    /// Lists that currently want reminders, supplied by the app state.
-    var activeLists: () -> [DAXList] = { [] }
+    /// Kinds of places DAX wants this phone to notice (from errands and lists), supplied by the app state.
+    var wantedPlaces: () async -> Set<PlaceKind> = { [] }
+    /// Asks DAX whether passing this place is worth a notification.
+    var decide: (PlaceKind, String, Double?) async -> PlaceDecision? = { _, _, _ in nil }
 
     private let manager = CLLocationManager()
     private var lastSearch: (location: CLLocation, kinds: Set<PlaceKind>)?
@@ -391,7 +420,7 @@ final class PlaceMonitor: NSObject, ObservableObject {
 
     var status: String {
         if let lastError { return lastError }
-        return watchedCount == 0 ? "No list needs a place right now." : "Watching \(watchedCount) nearby places."
+        return watchedCount == 0 ? "DAX doesn't need any places right now." : "Watching \(watchedCount) nearby places for DAX."
     }
 
     override init() {
@@ -414,15 +443,12 @@ final class PlaceMonitor: NSObject, ObservableObject {
         }
     }
 
-    /// Call after lists change, so new places are watched right away.
+    /// Call after lists change or DAX notes an errand, so new places are watched right away.
     func listsChanged() {
         guard enabled, let location = manager.location else { return }
         Task { await refresh(around: location, force: true) }
     }
 
-    private func wantedKinds() -> Set<PlaceKind> {
-        Set(activeLists().compactMap { $0.remaining.isEmpty ? nil : $0.place })
-    }
 
     private func clearRegions() {
         for region in manager.monitoredRegions where region.identifier.hasPrefix(Self.prefix) {
@@ -432,7 +458,7 @@ final class PlaceMonitor: NSObject, ObservableObject {
     }
 
     private func refresh(around location: CLLocation, force: Bool = false) async {
-        let kinds = wantedKinds()
+        let kinds = await wantedPlaces()
         if !force, let last = lastSearch, last.kinds == kinds, last.location.distance(from: location) < 1500 { return }
         lastSearch = (location, kinds)
         guard !kinds.isEmpty else { clearRegions(); return }
@@ -464,21 +490,20 @@ final class PlaceMonitor: NSObject, ObservableObject {
         lastError = nil
     }
 
-    private func arrived(at identifier: String) {
+    /// The phone only reports where it is passing; DAX decides whether that's worth saying anything.
+    private func arrived(at identifier: String) async {
         let parts = identifier.components(separatedBy: "|")
         guard parts.count >= 4, let kind = PlaceKind(rawValue: parts[1]) else { return }
         let placeName = parts[3...].joined(separator: "|")
-        let lists = activeLists().filter { $0.place == kind && !$0.remaining.isEmpty }
-        guard !lists.isEmpty else { return }
-        if let last = lastNotified[placeName], Date().timeIntervalSince(last) < 4 * 3600 { return }
+        if let last = lastNotified[placeName], Date().timeIntervalSince(last) < 20 * 60 { return }   // don't ask twice in a row
         lastNotified[placeName] = Date()
+        let speed = manager.location.map { $0.speed >= 0 ? $0.speed : nil } ?? nil
+        guard let decision = await decide(kind, placeName, speed), decision.notify, !decision.title.isEmpty else { return }
 
         let content = UNMutableNotificationContent()
-        content.title = "You're near \(placeName)"
-        content.body = lists.map { list in
-            let items = list.remaining.map(\.text)
-            return "\(list.title): \(items.prefix(4).joined(separator: ", "))\(items.count > 4 ? "…" : "")"
-        }.joined(separator: "\n")
+        content.title = decision.title
+        content.body = decision.body
+        content.subtitle = "DAX"
         content.sound = .default
         let request = UNNotificationRequest(identifier: "place-\(UUID().uuidString)", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
@@ -498,7 +523,7 @@ extension PlaceMonitor: CLLocationManagerDelegate {
         let identifier = region.identifier
         Task { @MainActor in
             guard self.enabled, identifier.hasPrefix(Self.prefix) else { return }
-            self.arrived(at: identifier)
+            await self.arrived(at: identifier)
         }
     }
 

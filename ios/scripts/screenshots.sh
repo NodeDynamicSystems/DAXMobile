@@ -64,6 +64,9 @@ shot 17e-alex-inbox  -DAXTab 3 -DAXViewAs alex
 shot 17f-alex-list   -DAXScreen list -DAXViewAs alex
 shot 17g-sam-inbox   -DAXTab 3 -DAXViewAs sam
 shot 20-activity     -DAXScreen activity
+shot 21-offline      -DAXTab 0 -DAXOffline YES
+shot 22-leaving      -DAXScreen leaving
+shot 23-connect      -DAXScreen connect
 shot 18-permissions  -DAXScreen permissions
 shot 19-pairing      -DAXScreen pairing
 

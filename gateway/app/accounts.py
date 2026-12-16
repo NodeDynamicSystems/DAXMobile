@@ -155,7 +155,21 @@ def normalize_user(data: dict) -> dict:
         "face_enrolled": bool(data.get("face_enrolled", False)),
         "photo": data.get("photo") if isinstance(data.get("photo"), str) and len(data.get("photo")) < 400_000 else None,
         "photo_source": data.get("photo_source"),
+        "deletion": _deletion(data.get("deletion")),
     }
+
+
+DELETION_DELAY = 180 * 86400     # data is kept this long after someone asks for it to be deleted
+
+
+def _deletion(value) -> dict | None:
+    if not isinstance(value, dict) or not value.get("requested_at"):
+        return None
+    requested = float(value["requested_at"])
+    return {"requested_at": requested,
+            "purge_after": float(value.get("purge_after") or requested + DELETION_DELAY),
+            "hold": bool(value.get("hold", False)),
+            "hold_reason": (str(value.get("hold_reason") or "").strip()[:200] or None)}
 
 
 # ----- permission checks -----
@@ -184,4 +198,4 @@ def within_schedule(user: dict, now: datetime | None = None) -> bool:
 def public_user(user: dict) -> dict:
     """What the app needs about a person (never tokens or codes)."""
     return {k: user.get(k) for k in ("id", "first_name", "last_name", "role", "permissions", "schedule",
-                                      "active", "face_enrolled", "photo", "photo_source", "devices")}
+                                      "active", "face_enrolled", "photo", "photo_source", "devices", "deletion")}

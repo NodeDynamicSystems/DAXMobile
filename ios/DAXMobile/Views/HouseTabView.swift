@@ -7,6 +7,7 @@ struct HouseTabView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            OfflineBanner().padding(.horizontal).padding(.bottom, app.offlineSince == nil ? 0 : 8)
             if app.canUseHouse && app.can("app.cameras") {
                 Picker("Show", selection: $segment) {
                     Text("Devices").tag(0)

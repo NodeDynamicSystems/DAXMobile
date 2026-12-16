@@ -7,6 +7,7 @@ struct PairingView: View {
     @State private var mode = 0          // 0: invite, 1: owner
     @State private var connecting = false
     @State private var error: String?
+    @State private var via: ConnectionMethod?
 
     var body: some View {
         Form {
@@ -92,6 +93,7 @@ struct PairingView: View {
         guard let join = app.pendingJoin else { return }
         app.pendingJoin = nil
         mode = 0
+        via = join.via.flatMap(ConnectionMethod.init(rawValue:))
         address = join.server
         token = join.code
         Task { await connect() }
@@ -107,7 +109,9 @@ struct PairingView: View {
                 try await app.pair(address: address, token: token)
             }
         } catch {
-            self.error = "Couldn't connect: \(error.localizedDescription)"
+            var message = "Couldn't connect: \(error.localizedDescription)"
+            if mode == 0, let via, (error as? URLError) != nil { message += "\n\n" + via.troubleshooting }
+            self.error = message
         }
         connecting = false
     }

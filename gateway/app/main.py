@@ -16,6 +16,8 @@ from pydantic import BaseModel, Field
 from . import config
 from .accounts import OWNER_ID, Accounts, allows, is_owner, public_user, within_schedule
 from .activity import ActivityLog, Presence
+from .backups import Backups
+from .errands import ERRAND_TOOLS, PLACE_NAMES, Errands, decision_prompt, make_errand_tools, parse_decision
 from .alerts import AlertStore
 from .extras import DashboardFeeds, FrigateClient, Inbox, load_links
 from .lists import LIST_TOOLS, ListStore, make_list_tools
@@ -23,7 +25,7 @@ from .assistant import HOME_TOOLS, TOOLS, Assistant
 from .homeassistant import ACTIONS, SENSITIVE, HomeAssistantClient, describe
 from .infra import KumaClient, ProxmoxClient
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("dax")
@@ -301,6 +303,10 @@ def _lists_tool(fn):
 
 
 tools.update({name: _lists_tool(fn) for name, fn in make_list_tools(list_store, lambda: me()["id"]).items()})
+errands = Errands(settings)
+tools.update(make_errand_tools(errands, lambda: me()["id"]))
+specs += ERRAND_TOOLS
+backups = Backups(settings.data_dir, settings.backup_dir, settings.backup_keep)
 if frigate.enabled:
     tools["list_camera_detections"] = tool_camera_detections
     specs += CAMERA_TOOLS
@@ -586,6 +592,9 @@ async def save_user(user_id: str, request: Request) -> dict:
     if not isinstance(data, dict):
         raise HTTPException(status_code=400, detail="expected a person")
     data["id"] = user_id
+    existing = accounts.get(user_id) or {}
+    if "deletion" not in data:
+        data["deletion"] = existing.get("deletion")
     saved = accounts.save(data)
     audit("Updated access for", _name(saved))
     return public_user(saved)
@@ -593,13 +602,18 @@ async def save_user(user_id: str, request: Request) -> dict:
 
 @app.delete("/api/users/{user_id}", dependencies=[Depends(require_token)])
 async def delete_user(user_id: str) -> dict:
+    """Removing someone ends their access now. Their data is kept for 180 days (or longer on hold)."""
     require_owner()
     person = accounts.get(user_id)
-    try:
-        accounts.delete(user_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    audit("Removed", _name(person) if person else user_id)
+    if person is None:
+        raise HTTPException(status_code=404, detail="No such person.")
+    if is_owner(person):
+        raise HTTPException(status_code=400, detail="The owner can't be removed.")
+    person["active"] = False
+    person["deletion"] = person.get("deletion") or {"requested_at": time.time()}
+    accounts.save(person)
+    accounts.revoke_devices(user_id)
+    audit("Removed", _name(person))
     return {"ok": True}
 
 
@@ -621,6 +635,178 @@ async def sign_out_user(user_id: str) -> dict:
     removed = accounts.revoke_devices(user_id)
     audit("Signed out everywhere", _name(accounts.get(user_id) or {}))
     return {"devices_removed": removed}
+
+
+# ---------- Places: DAX decides whether passing a store is worth a notification ----------
+
+class NearbyIn(BaseModel):
+    place: str
+    name: str = Field(default="", max_length=120)
+    speed: Optional[float] = None        # m/s, if the phone knows
+
+
+@app.get("/api/places/watch", dependencies=[Depends(require_token)])
+async def places_to_watch() -> dict:
+    """Kinds of places this person's phone should notice: open errands DAX noted, plus lists that need a place."""
+    user = me()
+    kinds = {e["place"] for e in errands.open(user["id"])}
+    if allows(user, "app.lists"):
+        kinds |= {l["place"] for l in list_store.all(user_id=user["id"])
+                  if l.get("place") and any(not i.get("done") and not i.get("suggested") for i in l.get("items", []))}
+    return {"places": sorted(kinds)}
+
+
+@app.post("/api/places/nearby", dependencies=[Depends(require_token)])
+async def passing_place(body: NearbyIn) -> dict:
+    """The phone is passing a kind of place. DAX decides whether to say anything."""
+    user = me()
+    if body.place not in PLACE_NAMES:
+        raise HTTPException(status_code=400, detail="unknown place")
+    quiet = {"notify": False, "title": "", "body": ""}
+    if errands.recently_nudged(user["id"], body.place):
+        return quiet
+    open_errands = errands.open(user["id"], body.place)
+    items: dict[str, list[str]] = {}
+    if allows(user, "app.lists"):
+        for l in list_store.all(user_id=user["id"]):
+            if l.get("place") == body.place:
+                left = [i["text"] for i in l.get("items", []) if not i.get("done") and not i.get("suggested")]
+                if left:
+                    items[l["title"]] = left[:12]
+    if not open_errands and not items:
+        return quiet
+
+    decision = None
+    if assistant.enabled:
+        try:
+            decision = parse_decision(await assistant.rewrite(decision_prompt(
+                _name(user), body.place, body.name or PLACE_NAMES[body.place], open_errands, items,
+                moving_fast=(body.speed or 0) > 8)))
+        except Exception as exc:
+            log.warning("place decision failed: %s", exc)
+    if decision is None:      # no model: a plain reminder, still at most once per cooldown
+        things = [e["what"] for e in open_errands] + [f"{t}: {', '.join(v[:4])}" for t, v in items.items()]
+        decision = {"notify": True, "title": f"Near {body.name or PLACE_NAMES[body.place]}",
+                    "body": "; ".join(things)[:300]}
+    if decision["notify"] and decision["title"]:
+        errands.nudged(user["id"], body.place)
+        inbox.add(decision["title"], decision["body"], kind="message", user_id=user["id"])
+        audit("Got a reminder near", body.name or PLACE_NAMES[body.place])
+    return decision
+
+
+# ---------- Backups ----------
+
+@app.get("/api/backups", dependencies=[Depends(require_token)])
+async def backup_status() -> dict:
+    require_owner()
+    return backups.status()
+
+
+@app.post("/api/backups", dependencies=[Depends(require_token)])
+async def backup_now() -> dict:
+    require_owner()
+    if not backups.enabled:
+        raise HTTPException(status_code=404, detail="BACKUP_DIR isn't set")
+    try:
+        item = await asyncio.to_thread(backups.run)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Backup failed: {exc.__class__.__name__}")
+    audit("Backed up the gateway", item["name"])
+    return item
+
+
+async def _backup_loop() -> None:
+    from datetime import datetime, timedelta
+    try:
+        hour, minute = (int(x) for x in settings.backup_time.split(":"))
+    except ValueError:
+        log.warning("BACKUP_TIME %r is not HH:MM; nightly backups disabled", settings.backup_time)
+        return
+    while True:
+        now = datetime.now()
+        target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if target <= now:
+            target += timedelta(days=1)
+        await asyncio.sleep((target - now).total_seconds())
+        try:
+            await asyncio.to_thread(backups.run)
+        except Exception:
+            await alerts.raise_alert("warning", "Gateway backup failed", backups.last_error or "", "DAX gateway")
+        try:
+            purge_due_deletions()
+        except Exception:
+            log.exception("deletion purge failed")
+
+
+# ---------- "Delete my data" ----------
+# Asking ends the person's access straight away. Their data is kept for 180 days, then removed,
+# unless the owner puts it on hold (for example for legal reasons). The owner can also restore them.
+
+@app.post("/api/me/deletion", dependencies=[Depends(require_token)])
+async def request_deletion() -> dict:
+    user = me()
+    if is_owner(user):
+        raise HTTPException(status_code=400, detail="The owner's data can't be deleted this way.")
+    user["deletion"] = {"requested_at": time.time()}
+    user["active"] = False
+    saved = accounts.save(user)
+    accounts.revoke_devices(user["id"])
+    audit("Asked to have their data deleted", _name(user))
+    await alerts.push("Data deletion request", f"{_name(user)} asked to have their data deleted. "
+                      "It's kept for 180 days unless you put it on hold.", "info")
+    return {"ok": True, "purge_after": saved["deletion"]["purge_after"]}
+
+
+class HoldIn(BaseModel):
+    hold: bool
+    reason: Optional[str] = None
+
+
+@app.post("/api/users/{user_id}/deletion/hold", dependencies=[Depends(require_token)])
+async def deletion_hold(user_id: str, body: HoldIn) -> dict:
+    require_owner()
+    person = accounts.get(user_id)
+    if not person or not person.get("deletion"):
+        raise HTTPException(status_code=404, detail="No deletion request for this person.")
+    person["deletion"]["hold"] = body.hold
+    person["deletion"]["hold_reason"] = body.reason if body.hold else None
+    saved = accounts.save(person)
+    audit("Put a hold on deleting" if body.hold else "Removed the hold on deleting", _name(person))
+    return public_user(saved)
+
+
+@app.post("/api/users/{user_id}/deletion/cancel", dependencies=[Depends(require_token)])
+async def deletion_cancel(user_id: str) -> dict:
+    """Restore someone who asked to be deleted (their access stays off until you turn it on)."""
+    require_owner()
+    person = accounts.get(user_id)
+    if not person or not person.get("deletion"):
+        raise HTTPException(status_code=404, detail="No deletion request for this person.")
+    person["deletion"] = None
+    saved = accounts.save(person)
+    audit("Cancelled the data deletion for", _name(person))
+    return public_user(saved)
+
+
+def purge_due_deletions(now: float | None = None) -> list[str]:
+    now = now or time.time()
+    purged = []
+    for person in accounts.all():
+        d = person.get("deletion")
+        if not d or d.get("hold") or d["purge_after"] > now:
+            continue
+        uid = person["id"]
+        inbox.forget_user(uid)
+        list_store.forget_user(uid)
+        errands.forget_user(uid)
+        presence.forget(uid)
+        activity.anonymize(uid)
+        accounts.delete(uid)
+        audit("Deleted the data of a former member", "180 days after their request",
+              user={"id": None, "first_name": "DAX"})
+        purged.append(uid)
+    return purged
 
 
 # ---------- Activity log ----------
@@ -881,6 +1067,8 @@ async def _briefing_loop() -> None:
 async def _start_background() -> None:
     if settings.briefing_time.strip().lower() not in ("", "off", "none"):
         asyncio.create_task(_briefing_loop())
+    if backups.enabled and settings.backup_time.strip().lower() not in ("", "off", "none"):
+        asyncio.create_task(_backup_loop())
 
 
 # ---------- Uptime Kuma webhook ----------

@@ -36,6 +36,9 @@ class Settings:
     dashboard_verify_tls: bool
     links_file: str
     briefing_time: str
+    backup_dir: str
+    backup_keep: int
+    backup_time: str
 
     @property
     def proxmox_enabled(self) -> bool:
@@ -79,4 +82,7 @@ def load() -> Settings:
         dashboard_verify_tls=_bool("DASHBOARD_VERIFY_TLS", True),
         links_file=os.getenv("LINKS_FILE", "/data/links.json"),
         briefing_time=os.getenv("BRIEFING_TIME", "07:00"),
+        backup_dir=os.getenv("BACKUP_DIR", "/backups"),
+        backup_keep=int(os.getenv("BACKUP_KEEP", "30")),
+        backup_time=os.getenv("BACKUP_TIME", "03:15"),
     )

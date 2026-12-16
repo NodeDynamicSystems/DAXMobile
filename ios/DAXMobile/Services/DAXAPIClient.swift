@@ -107,6 +107,28 @@ final class DAXAPIClient {
     func deleteList(id: String) async throws {
         let _: EmptyResponse = try await send("DELETE", "/api/lists/\(id)", body: Optional<String>.none)
     }
+    func requestDeletion() async throws {
+        let _: EmptyResponse = try await send("POST", "/api/me/deletion", body: Optional<String>.none)
+    }
+
+    func setDeletionHold(userID: String, hold: Bool, reason: String?) async throws -> DAXUser {
+        struct Body: Encodable { let hold: Bool; let reason: String? }
+        return try await send("POST", "/api/users/\(userID)/deletion/hold", body: Body(hold: hold, reason: reason), raw: true)
+    }
+
+    func cancelDeletion(userID: String) async throws -> DAXUser {
+        try await send("POST", "/api/users/\(userID)/deletion/cancel", body: Optional<String>.none, raw: true)
+    }
+
+    func backups() async throws -> BackupStatus { try await get("/api/backups") }
+    func backupNow() async throws -> BackupItem { try await send("POST", "/api/backups", body: Optional<String>.none, timeout: 120) }
+
+    func placesToWatch() async throws -> PlacesWatchResponse { try await get("/api/places/watch") }
+    func passing(place: String, name: String, speed: Double?) async throws -> PlaceDecision {
+        struct Body: Encodable { let place: String; let name: String; let speed: Double? }
+        return try await send("POST", "/api/places/nearby", body: Body(place: place, name: name, speed: speed), timeout: 60)
+    }
+
     func directory() async throws -> DirectoryResponse { try await get("/api/people/directory") }
     func activity() async throws -> ActivityResponse { try await get("/api/activity") }
     func presence() async throws -> PresenceResponse { try await get("/api/presence") }
@@ -197,7 +219,15 @@ final class DAXAPIClient {
             request.httpBody = try (raw ? Self.rawEncoder : encoder).encode(body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        let (data, response) = try await session.data(for: request)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let error as URLError where method == "GET" && error.code != .cancelled {
+            // Unreachable: show the last known answer, and let the app say it isn't live.
+            guard let (cached, _) = OfflineCache.load(path: path, config: config) else { throw error }
+            return try (raw ? Self.rawDecoder : decoder).decode(T.self, from: cached)
+        }
         guard let http = response as? HTTPURLResponse else { throw DAXAPIError.invalidResponse }
         if http.statusCode == 401 { throw DAXAPIError.unauthorized }
         if http.statusCode == 403 { throw DAXAPIError.forbidden }
@@ -207,6 +237,8 @@ final class DAXAPIClient {
         if T.self == EmptyResponse.self, data.isEmpty || data == Data("null".utf8) {
             return EmptyResponse() as! T
         }
-        return try (raw ? Self.rawDecoder : decoder).decode(T.self, from: data)
+        let decoded = try (raw ? Self.rawDecoder : decoder).decode(T.self, from: data)
+        if method == "GET" { OfflineCache.save(data, path: path, config: config) }
+        return decoded
     }
 }

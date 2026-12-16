@@ -48,6 +48,18 @@ class ListStore:
         self._db.commit()
         return data
 
+    def forget_user(self, user_id: str) -> int:
+        """Delete someone's own lists and take them off lists shared with them."""
+        removed = 0
+        for data in self.all():
+            if data.get("owner_id", "owner") == user_id:
+                self.delete(data["id"])
+                removed += 1
+            elif user_id in (data.get("shared_with") or []):
+                data["shared_with"] = [u for u in data["shared_with"] if u != user_id]
+                self.put(data)
+        return removed
+
     def delete(self, list_id: str) -> None:
         self._db.execute("DELETE FROM lists WHERE id = ?", (list_id,))
         self._db.commit()

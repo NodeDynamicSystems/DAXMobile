@@ -88,6 +88,7 @@ struct SystemsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                OfflineBanner()
                 Picker("View", selection: $segment) {
                     Text("Links").tag(0)
                     Text("Servers").tag(1)
@@ -204,6 +205,10 @@ struct SystemsView: View {
         if let backups = app.ops?.backups {
             SectionHeader("Backups")
             BackupCard(summary: backups)
+        }
+        if app.isOwner && app.viewAs == nil {
+            if app.ops?.backups == nil { SectionHeader("Backups") }
+            GatewayBackupCard()
         }
 
         if let certs = app.ops?.certificates, !certs.isEmpty {

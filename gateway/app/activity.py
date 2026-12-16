@@ -28,6 +28,11 @@ class ActivityLog:
         self._db.execute("DELETE FROM activity WHERE at < ?", (time.time() - 180 * 86400,))
         self._db.commit()
 
+    def anonymize(self, user_id: str) -> None:
+        """Keep the record of what happened, without the person's name."""
+        self._db.execute("UPDATE activity SET user_id = NULL, user_name = 'Former member' WHERE user_id = ?", (user_id,))
+        self._db.commit()
+
     def list(self, user_id: str | None = None, limit: int = 300) -> list[dict]:
         if user_id is None:
             rows = self._db.execute("SELECT * FROM activity ORDER BY at DESC LIMIT ?", (limit,))
@@ -53,6 +58,10 @@ class Presence:
         self._db.execute("INSERT OR REPLACE INTO presence VALUES (?,?,?)", (user_id, int(home), time.time()))
         self._db.commit()
         return True
+
+    def forget(self, user_id: str) -> None:
+        self._db.execute("DELETE FROM presence WHERE user_id = ?", (user_id,))
+        self._db.commit()
 
     def all(self) -> dict[str, dict]:
         return {r["user_id"]: {"home": bool(r["home"]), "since": r["since"]}

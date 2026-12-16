@@ -303,7 +303,16 @@ enum DemoMode {
             DAXUser(id: "sam", firstName: "Sam", lastName: "Rivera", role: .guest, faceEnrolled: true,
                     permissions: ["entity.lock.front_door": true],
                     schedule: AccessSchedule(days: [7], startMinutes: 9 * 60, endMinutes: 18 * 60)),
+            DAXUser(id: "taylor", firstName: "Taylor", lastName: "Kim", role: .member, active: false,
+                    deletion: DAXUser.DeletionRequest(requestedAt: Date().addingTimeInterval(-20 * 86_400),
+                                                      purgeAfter: Date().addingTimeInterval(160 * 86_400))),
         ]
+    }
+
+    static var backupStatus: BackupStatus {
+        let last = BackupItem(name: "dax-gateway-demo.tar.gz", size: 184_320, createdAt: Calendar.current.date(
+            bySettingHour: 3, minute: 15, second: 0, of: Date()) ?? Date())
+        return BackupStatus(enabled: true, keep: 30, count: 30, last: last, lastError: nil)
     }
 
     // MARK: Who's home & activity
@@ -342,8 +351,8 @@ enum DemoMode {
 
     /// The routines shown in a real (non-demo) install before the gateway provides its own.
     static let defaultRoutines: [Routine] = [
-        Routine(id: "places", name: "Place reminders", detail: "When a list with a place (like grocery stores) has items left, you get a notification as you pass one.",
-                trigger: "Passing a place a list needs", icon: "location.circle.fill", enabled: false, runsOnPhone: true),
+        Routine(id: "places", name: "Errands nearby", detail: "Your iPhone tells DAX when you pass a store it cares about. DAX decides whether to nudge you, using your lists and errands from your conversations.",
+                trigger: "Passing a place DAX cares about", icon: "location.circle.fill", enabled: false, runsOnPhone: true),
     ]
 
     static var routines: [Routine] {
@@ -355,8 +364,8 @@ enum DemoMode {
             Routine(id: "leaving", name: "Leaving-home check", detail: "When you drive away, DAX checks doors, the garage and lights, and sends you a note if something's open. Changes still need your confirmation.",
                     trigger: "When you leave home", icon: "figure.walk.departure", enabled: true,
                     log: [RoutineRun(date: now.addingTimeInterval(-4 * 86_400), summary: "Garage door open: asked you, closed after confirmation")]),
-            Routine(id: "places", name: "Place reminders", detail: "When a list with a place (like grocery or hardware stores) has items left, you get a notification as you pass one. Runs on your iPhone.",
-                    trigger: "Passing a place a list needs", icon: "location.circle.fill", enabled: false, runsOnPhone: true),
+            Routine(id: "places", name: "Errands nearby", detail: "Your iPhone tells DAX when you pass a store it cares about. DAX decides whether to nudge you, using your lists and errands from your conversations.",
+                    trigger: "Passing a place DAX cares about", icon: "location.circle.fill", enabled: false, runsOnPhone: true),
             Routine(id: "lists", name: "List keeping", detail: "DAX creates and updates lists for you (groceries, projects, packing) and suggests items it notices you need. Suggestions wait for your approval.",
                     trigger: "Whenever DAX notices something", icon: "checklist", enabled: true,
                     log: [RoutineRun(date: now.addingTimeInterval(-26 * 3600), summary: "Made a packing list for the cabin weekend")]),

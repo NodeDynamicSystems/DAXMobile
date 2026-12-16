@@ -9,6 +9,8 @@ services:
       - "${BIND_ADDRESS:-127.0.0.1}:8088:8088"
     volumes:
       - dax-data:/data
+      # Nightly backups. Point this at another disk or a NAS share, e.g. /mnt/nas/dax-backups:/backups
+      - ${BACKUP_PATH:-./backups}:/backups
 
 volumes:
   dax-data:

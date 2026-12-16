@@ -72,6 +72,18 @@ curl -H "Authorization: Bearer $DAX_API_TOKEN" -H 'Content-Type: application/jso
 
 Items with `"sensitive": true` are hidden behind Face ID in the app, and their push notification never contains the content. A morning briefing arrives daily at `BRIEFING_TIME`.
 
+### Backups
+
+Every night at `BACKUP_TIME` the gateway writes `dax-gateway-YYYYMMDD-HHMMSS.tar.gz` to `/backups` (keeps `BACKUP_KEEP`), and raises an alert if it fails. The owner can also run one from Systems › Health. To restore: stop the container, extract a backup into the `dax-data` volume, start it again.
+
+### Errands and passing stores
+
+DAX notes errands from conversations ("pick up the prescription") with the `note_errand` tool. Phones ask `GET /api/places/watch` which kinds of places matter, and report `POST /api/places/nearby` when passing one. DAX decides whether that's worth a notification (at most once every 3 hours per kind of place) and puts it in that person's Inbox.
+
+### "Delete my data"
+
+Anyone except the owner can ask for their data to be deleted from Settings. Their access ends immediately; their inbox, lists, errands and presence are kept for 180 days and then removed (their activity entries stay, renamed "Former member"). The owner can put a hold on the deletion (for example for legal reasons) or cancel it from People & Access.
+
 **Lists.** DAX creates and keeps lists itself (groceries, projects, packing) with the `get_lists`, `create_list`, `add_list_items` and `update_list_items` tools, and you see and edit them in Inbox → Lists. Items DAX only *suspects* you need are added as suggestions for you to approve. A list can have a place (grocery stores, pharmacies, hardware stores…); the phone reminds you when you pass one and that list has items left, even while the server is offline.
 
 **Push alerts now.** Until the app has native push, install the ntfy iOS app and subscribe to the topic in `NTFY_URL`.

@@ -73,6 +73,11 @@ class Inbox:
         self._db.commit()
         return cur.rowcount > 0
 
+    def forget_user(self, user_id: str) -> int:
+        cur = self._db.execute("DELETE FROM inbox WHERE user_id = ?", (user_id,))
+        self._db.commit()
+        return cur.rowcount
+
     def delete(self, item_id: str, user_id: str = "owner") -> bool:
         cur = self._db.execute("DELETE FROM inbox WHERE id = ? AND COALESCE(user_id, 'owner') = ?", (item_id, user_id))
         self._db.commit()

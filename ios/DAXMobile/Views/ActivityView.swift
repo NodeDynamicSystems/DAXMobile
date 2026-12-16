@@ -51,6 +51,28 @@ struct DirectoryPerson: Codable, Identifiable, Hashable {
 
 struct DirectoryResponse: Decodable { let people: [DirectoryPerson] }
 
+struct BackupItem: Codable, Hashable {
+    let name: String
+    let size: Int
+    let createdAt: Date
+}
+
+struct BackupStatus: Codable {
+    let enabled: Bool
+    let keep: Int
+    let count: Int
+    let last: BackupItem?
+    let lastError: String?
+}
+
+struct PlacesWatchResponse: Decodable { let places: [String] }
+
+struct PlaceDecision: Decodable {
+    let notify: Bool
+    let title: String
+    let body: String
+}
+
 // MARK: - Activity log
 
 struct ActivityView: View {
@@ -279,5 +301,53 @@ struct GuestPowerMenu: View {
         .alert(result ?? "", isPresented: Binding(get: { result != nil }, set: { if !$0 { result = nil } })) {
             Button("OK") {}
         }
+    }
+}
+
+// MARK: - Gateway backups (Systems › Health, owner only)
+
+struct GatewayBackupCard: View {
+    @EnvironmentObject private var app: DAXAppState
+    @State private var working = false
+    @State private var message: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Gateway backup", systemImage: "externaldrive.badge.checkmark").font(.headline)
+                Spacer()
+                Button {
+                    working = true
+                    Task { message = await app.backupNow(); working = false }
+                } label: {
+                    if working { ProgressView() } else { Text("Back up now").font(.subheadline) }
+                }
+                .disabled(working)
+            }
+            if let status = app.backupStatus {
+                if let error = status.lastError {
+                    Label("Last backup failed: \(error)", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(.red)
+                }
+                if let last = status.last {
+                    let age = Date().timeIntervalSince(last.createdAt)
+                    Label("Last: \(last.createdAt.formatted(.relative(presentation: .named))) · \(formatBytes(Double(last.size)))",
+                          systemImage: age < 30 * 3600 ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(age < 30 * 3600 ? .green : .orange)
+                } else {
+                    Text("No backups yet. The first runs tonight.").font(.subheadline).foregroundStyle(.secondary)
+                }
+                Text("Nightly · keeps the last \(status.keep) · \(status.count) stored")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("People, lists, inbox and activity are backed up every night.").font(.caption).foregroundStyle(.secondary)
+            }
+            if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DAXTheme.card, in: RoundedRectangle(cornerRadius: 16))
+        .task { await app.loadBackups() }
     }
 }

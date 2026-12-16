@@ -2,6 +2,8 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject var app: DAXAppState
+    @State private var confirmDeletion = false
+    @State private var deletionMessage: String?
     @AppStorage(ContextProvider.shareLocationKey) private var shareLocation = true
     @AppStorage(ContextProvider.shareCalendarKey) private var shareCalendar = true
     @State private var confirmUnlink = false
@@ -85,6 +87,15 @@ struct SettingsView: View {
                 }
             }
 
+            if !(app.isOwner && app.viewAs == nil) {
+                Section {
+                    Button("Delete my data", role: .destructive) { confirmDeletion = true }
+                    if let deletionMessage { Text(deletionMessage).font(.footnote).foregroundStyle(.secondary) }
+                } footer: {
+                    Text("Ends your access on every device straight away. Your inbox, lists and reminders are deleted from the owner's server after 180 days. The owner may keep some records longer where the law requires it.")
+                }
+            }
+
             Section {
                 Button("Lock now") { app.lock() }
                 if !DemoMode.isOn {
@@ -99,6 +110,13 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
+        .confirmationDialog("Delete your data?", isPresented: $confirmDeletion, titleVisibility: .visible) {
+            Button("Delete my data", role: .destructive) {
+                Task { deletionMessage = await app.requestMyDeletion() }
+            }
+        } message: {
+            Text("You'll be signed out on every device and need a new invite to come back.")
+        }
         .confirmationDialog("Unpair from the gateway?", isPresented: $confirmUnlink, titleVisibility: .visible) {
             Button("Unpair", role: .destructive) { app.unlink() }
         } message: {

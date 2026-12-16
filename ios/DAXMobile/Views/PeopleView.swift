@@ -18,11 +18,24 @@ struct DAXUser: Codable, Identifiable, Hashable {
     var createdAt = Date()
     var lastSeen: Date? = nil
     var devices: Int? = nil          // signed-in phones (from the gateway)
+    var deletion: DeletionRequest? = nil
+
+    struct DeletionRequest: Codable, Hashable {
+        var requestedAt: Date
+        var purgeAfter: Date
+        var hold = false
+        var holdReason: String? = nil
+
+        enum CodingKeys: String, CodingKey {
+            case hold
+            case requestedAt = "requested_at", purgeAfter = "purge_after", holdReason = "hold_reason"
+        }
+    }
 
     // Spelled out (snake_case) because the gateway uses these names and the API client
     // decodes people without key conversion, so permission keys stay exactly as written.
     enum CodingKeys: String, CodingKey {
-        case id, role, photo, permissions, schedule, active, devices
+        case id, role, photo, permissions, schedule, active, devices, deletion
         case firstName = "first_name", lastName = "last_name", photoSource = "photo_source"
         case faceEnrolled = "face_enrolled", createdAt = "created_at", lastSeen = "last_seen"
     }
@@ -97,6 +110,14 @@ struct PeopleView: View {
                 Text("While your server is offline, people and permissions are saved on this iPhone. Once it's back, the gateway stores them and enforces them for every device, so a modified app can't get around them.")
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            NavigationLink { ConnectionMethodView() } label: {
+                Label("How people connect: \(ConnectionMethod.current.title)", systemImage: "network")
+                    .font(.footnote).padding(10).frame(maxWidth: .infinity)
+                    .background(.regularMaterial, in: Capsule())
+            }
+            .padding(.horizontal).padding(.bottom, 6)
+        }
         .navigationTitle("People & Access")
         .toolbar {
             Button {
@@ -120,7 +141,9 @@ struct PersonRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(user.fullName.isEmpty ? "New person" : user.fullName).font(.body.weight(.semibold))
-                    if !user.active {
+                    if let deletion = user.deletion {
+                        Text(deletion.hold ? "On hold" : "Leaving").font(.caption2.bold()).foregroundStyle(.red)
+                    } else if !user.active {
                         Text("Suspended").font(.caption2.bold()).foregroundStyle(.orange)
                     }
                 }
@@ -193,6 +216,10 @@ struct PersonEditorView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .listRowBackground(Color.clear)
+            }
+
+            if let deletion = user.deletion {
+                DeletionSection(user: $user, deletion: deletion)
             }
 
             Section("Name") {
@@ -312,7 +339,7 @@ struct PersonEditorView: View {
                 dismiss()
             }
         } message: {
-            Text("They lose access immediately. Their face data is deleted from your server.")
+            Text("They lose access immediately. Their inbox, lists and face data stay on your server for 180 days, then are deleted, unless you put them on hold.")
         }
         .sheet(isPresented: $showInvite) {
             NavigationStack { InviteView(user: user) }
@@ -451,18 +478,20 @@ struct InviteView: View {
                         .textSelection(.enabled)
                     Text("Single use · expires \(invite.expires.formatted(date: .abbreviated, time: .shortened))")
                         .font(.caption).foregroundStyle(.secondary)
-                    ShareLink(item: invite.link,
-                              message: Text("Here's your DAXMobile invite. Install DAXMobile from the TestFlight link I sent, then open this.")) {
+                    ShareLink(item: invite.link, message: Text(ConnectionMethod.current.shareMessage)) {
                         Label("Share invite", systemImage: "square.and.arrow.up")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
 
                     VStack(alignment: .leading, spacing: 8) {
-                        step("1", "Install the DAXMobile app from your TestFlight invite.")
-                        step("2", "Join your Tailscale network (accept the shared DAX gateway).")
-                        step("3", "Scan this code with the Camera app, or open the shared link.")
+                        ForEach(Array(ConnectionMethod.current.allSteps.enumerated()), id: \.offset) { index, text in
+                            InviteStep(number: index + 1, text: text)
+                        }
+                        Text("Connecting with \(ConnectionMethod.current.title). Change this in People & Access.")
+                            .foregroundStyle(.secondary)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .font(.footnote)
                     .padding()
                     .background(DAXTheme.card, in: RoundedRectangle(cornerRadius: 14))
@@ -486,13 +515,6 @@ struct InviteView: View {
     private func formatted(_ code: String) -> String {
         code.count == 10 ? "\(code.prefix(5))-\(code.suffix(5))" : code
     }
-
-    private func step(_ number: String, _ text: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Text(number).font(.caption.bold()).frame(width: 20, height: 20).background(DAXTheme.accent.opacity(0.3), in: Circle())
-            Text(text)
-        }
-    }
 }
 
 struct QRCodeView: View {
@@ -511,5 +533,44 @@ struct QRCodeView: View {
         guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 10, y: 10)),
               let cg = CIContext().createCGImage(output, from: output.extent) else { return nil }
         return UIImage(cgImage: cg)
+    }
+}
+
+/// Someone asked for their data to be deleted (or was removed): it's kept for 180 days first.
+private struct DeletionSection: View {
+    @EnvironmentObject private var app: DAXAppState
+    @Binding var user: DAXUser
+    let deletion: DAXUser.DeletionRequest
+    @State private var reason = ""
+    @State private var confirmRestore = false
+
+    var body: some View {
+        Section {
+            LabeledContent("Requested", value: deletion.requestedAt.formatted(date: .abbreviated, time: .omitted))
+            LabeledContent(deletion.hold ? "Deletion" : "Deleted on",
+                           value: deletion.hold ? "On hold" : deletion.purgeAfter.formatted(date: .abbreviated, time: .omitted))
+            Toggle("Keep their data (hold)", isOn: Binding(
+                get: { user.deletion?.hold ?? false },
+                set: { on in Task { await app.setDeletionHold(on, reason: reason, for: user) ; sync() } }))
+            if user.deletion?.hold == true {
+                TextField("Reason, e.g. legal request", text: $reason)
+                    .onSubmit { Task { await app.setDeletionHold(true, reason: reason, for: user); sync() } }
+            }
+            Button("Restore \(user.firstName)") { confirmRestore = true }
+        } header: {
+            Text("Data deletion")
+        } footer: {
+            Text("Their access ended when they asked. Their inbox, lists, errands and presence are deleted 180 days later; the activity log keeps what happened without their name. A hold keeps everything until you lift it.")
+        }
+        .onAppear { reason = deletion.holdReason ?? "" }
+        .confirmationDialog("Restore \(user.firstName)?", isPresented: $confirmRestore, titleVisibility: .visible) {
+            Button("Restore") { Task { await app.cancelDeletion(for: user); sync() } }
+        } message: {
+            Text("Cancels the deletion. Their access stays off until you turn it back on and send a new invite.")
+        }
+    }
+
+    private func sync() {
+        if let fresh = app.people.first(where: { $0.id == user.id }) { user.deletion = fresh.deletion }
     }
 }

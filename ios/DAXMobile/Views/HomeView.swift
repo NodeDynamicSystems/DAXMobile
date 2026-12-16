@@ -8,6 +8,7 @@ struct HomeView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                OfflineBanner()
                 if DemoMode.isOn && !DemoMode.isScreenshotRun {
                     Label("Demo mode: sample data, not your servers", systemImage: "sparkles")
                         .font(.footnote)

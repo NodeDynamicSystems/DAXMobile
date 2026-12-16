@@ -167,17 +167,24 @@ final class HomePresence: NSObject, ObservableObject {
     nonisolated private static let regionID = "dax-home"
 
     @Published private(set) var enabled = UserDefaults.standard.bool(forKey: HomePresence.enabledKey)
-    @Published private(set) var hasHome = false
+    @Published private(set) var hasHome = UserDefaults.standard.bool(forKey: "dax.presence.hasHome") {
+        didSet { UserDefaults.standard.set(hasHome, forKey: "dax.presence.hasHome") }
+    }
     @Published var lastError: String?
 
     var report: (Bool) -> Void = { _ in }
-    private let manager = CLLocationManager()
     private var settingHome = false
+
+    /// Created only once someone turns this on, so app launch never waits on Location Services.
+    private lazy var manager: CLLocationManager = {
+        let m = CLLocationManager()
+        m.delegate = self
+        return m
+    }()
 
     override init() {
         super.init()
-        manager.delegate = self
-        hasHome = manager.monitoredRegions.contains { $0.identifier == Self.regionID }
+        if enabled { _ = manager }     // keep receiving arrive/leave events
     }
 
     func setEnabled(_ on: Bool) {

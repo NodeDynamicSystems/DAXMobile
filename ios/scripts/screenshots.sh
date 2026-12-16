@@ -30,7 +30,7 @@ shot() {
   local name="$1"; shift
   xcrun simctl terminate "$UDID" "$BUNDLE_ID" > /dev/null 2>&1 || true
   xcrun simctl launch "$UDID" "$BUNDLE_ID" -DAXDemo YES "$@" > /dev/null
-  sleep 4
+  sleep 7
   xcrun simctl io "$UDID" screenshot --type=png "$OUT/$name.png" > /dev/null
   echo "captured $name"
 }
@@ -91,7 +91,7 @@ print(rt["identifier"], d["identifier"])
     for page in 0 1 2 3 4; do
       xcrun simctl terminate "$WUDID" "$WID" > /dev/null 2>&1 || true
       xcrun simctl launch "$WUDID" "$WID" -DAXDemo YES -DAXPage $page > /dev/null
-      sleep 4
+      sleep 7
       xcrun simctl io "$WUDID" screenshot --type=png "$OUT/watch-$page.png" > /dev/null
       echo "captured watch-$page"
     done
@@ -121,7 +121,7 @@ if [ -n "${PRUNTIME:-}" ]; then
   for tab in 0 1 4; do
     xcrun simctl terminate "$PUDID" "$BUNDLE_ID" > /dev/null 2>&1 || true
     xcrun simctl launch "$PUDID" "$BUNDLE_ID" -DAXDemo YES -DAXTab $tab > /dev/null
-    sleep 4
+    sleep 7
     xcrun simctl io "$PUDID" screenshot --type=png "$OUT/ipad-$tab.png" > /dev/null
     echo "captured ipad-$tab"
   done

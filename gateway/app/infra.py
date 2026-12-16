@@ -67,6 +67,16 @@ class ProxmoxClient:
         ]
 
 
+async def _power(self, node: str, kind: str, vmid: int, action: str) -> str:
+    assert self._client is not None
+    r = await self._client.post(f"/nodes/{node}/{kind}/{vmid}/status/{action}")
+    r.raise_for_status()
+    return str(r.json().get("data", ""))
+
+
+ProxmoxClient.power = _power   # needs VM.PowerMgmt on the token (see README)
+
+
 class KumaClient:
     """Uses Uptime Kuma's Prometheus /metrics endpoint (Settings > API Keys)."""
 

@@ -1,4 +1,7 @@
-"""Lists DAX keeps for the owner: groceries, projects, packing, anything. Stored as JSON per list."""
+"""Lists DAX keeps for people: groceries, projects, packing, anything. Stored as JSON per list.
+
+Every list belongs to one person (owner_id) and can be shared with others (shared_with).
+Nobody sees a list that isn't theirs or shared with them, the house owner included."""
 from __future__ import annotations
 
 import json
@@ -19,20 +22,22 @@ class ListStore:
         self._db.execute("CREATE TABLE IF NOT EXISTS lists (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at REAL NOT NULL)")
         self._db.commit()
 
-    def all(self) -> list[dict]:
+    def all(self, user_id: str | None = None) -> list[dict]:
         rows = self._db.execute("SELECT data FROM lists ORDER BY updated_at DESC")
-        return [json.loads(r[0]) for r in rows]
+        lists = [normalize(json.loads(r[0])) for r in rows]
+        return lists if user_id is None else [l for l in lists if can_see(l, user_id)]
 
     def get(self, list_id: str) -> dict | None:
         row = self._db.execute("SELECT data FROM lists WHERE id = ?", (list_id,)).fetchone()
         return json.loads(row[0]) if row else None
 
-    def find(self, name_or_id: str) -> dict | None:
+    def find(self, name_or_id: str, user_id: str | None = None) -> dict | None:
         """By id, exact title, or a title that contains the words (case-insensitive)."""
-        if (found := self.get(name_or_id)) is not None:
-            return found
+        found = self.get(name_or_id)
+        if found is not None and (user_id is None or can_see(found, user_id)):
+            return normalize(found)
         wanted = name_or_id.strip().lower()
-        lists = self.all()
+        lists = self.all(user_id)
         return (next((l for l in lists if l["title"].lower() == wanted), None)
                 or next((l for l in lists if wanted in l["title"].lower() or l["title"].lower() in wanted), None))
 
@@ -46,6 +51,10 @@ class ListStore:
     def delete(self, list_id: str) -> None:
         self._db.execute("DELETE FROM lists WHERE id = ?", (list_id,))
         self._db.commit()
+
+
+def can_see(data: dict, user_id: str) -> bool:
+    return data.get("owner_id", "owner") == user_id or user_id in (data.get("shared_with") or [])
 
 
 def normalize(data: dict) -> dict:
@@ -71,6 +80,8 @@ def normalize(data: dict) -> dict:
         "icon": str(data.get("icon") or "checklist")[:60],
         "created_by": str(data.get("created_by") or "You")[:40],
         "place": place if place in PLACES else None,
+        "owner_id": str(data.get("owner_id") or "owner")[:64],
+        "shared_with": sorted({str(u)[:64] for u in data.get("shared_with") or [] if u}),
         "items": items[:500],
         "updated_at": float(data.get("updated_at") or now),
     }
@@ -109,24 +120,26 @@ LIST_TOOLS = [
 ]
 
 
-def make_list_tools(store: ListStore) -> dict:
+def make_list_tools(store: ListStore, current_user_id) -> dict:
     async def get_lists(_args: dict) -> list[dict]:
         return [{"id": l["id"], "title": l["title"], "place": l["place"],
                  "items": [{"text": i["text"], "done": i["done"], "suggested": i["suggested"]} for i in l["items"]]}
-                for l in store.all()]
+                for l in store.all(current_user_id())]
 
     async def create_list(args: dict) -> dict:
         title = str(args.get("title") or "").strip()
         if not title:
             return {"error": "title is required"}
-        if store.find(title) and store.find(title)["title"].lower() == title.lower():
+        existing = store.find(title, current_user_id())
+        if existing and existing["title"].lower() == title.lower():
             return {"error": f"A list called {title} already exists; add to it instead."}
         data = store.put({"title": title, "place": args.get("place"), "icon": args.get("icon"), "created_by": "DAX",
+                          "owner_id": current_user_id(),
                           "items": [{"text": t, "added_by": "DAX"} for t in args.get("items") or []]})
         return {"status": "created", "id": data["id"], "title": data["title"]}
 
     async def add_list_items(args: dict) -> dict:
-        lst = store.find(str(args.get("list") or ""))
+        lst = store.find(str(args.get("list") or ""), current_user_id())
         if lst is None:
             return {"error": "No such list. Use get_lists, or create_list first."}
         existing = {i["text"].lower() for i in lst["items"] if not i["done"]}
@@ -143,7 +156,7 @@ def make_list_tools(store: ListStore) -> dict:
                 "note": "Suggestions wait for the owner's approval." if args.get("suggested") else None}
 
     async def update_list_items(args: dict) -> dict:
-        lst = store.find(str(args.get("list") or ""))
+        lst = store.find(str(args.get("list") or ""), current_user_id())
         if lst is None:
             return {"error": "No such list."}
         wanted = {str(t).strip().lower() for t in args.get("items") or []}

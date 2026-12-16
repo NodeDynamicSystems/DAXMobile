@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from . import config
 from .accounts import OWNER_ID, Accounts, allows, is_owner, public_user, within_schedule
+from .activity import ActivityLog, Presence
 from .alerts import AlertStore
 from .extras import DashboardFeeds, FrigateClient, Inbox, load_links
 from .lists import LIST_TOOLS, ListStore, make_list_tools
@@ -22,7 +23,7 @@ from .assistant import HOME_TOOLS, TOOLS, Assistant
 from .homeassistant import ACTIONS, SENSITIVE, HomeAssistantClient, describe
 from .infra import KumaClient, ProxmoxClient
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("dax")
@@ -38,6 +39,20 @@ frigate = FrigateClient(settings)
 list_store = ListStore(settings)
 accounts = Accounts(settings)
 current_user: contextvars.ContextVar[dict] = contextvars.ContextVar("current_user")
+acting_via: contextvars.ContextVar[str] = contextvars.ContextVar("acting_via", default="app")
+activity = ActivityLog(settings)
+presence = Presence(settings)
+
+
+def _name(user: dict) -> str:
+    return (f"{user.get('first_name', '')} {user.get('last_name', '')}".strip()
+            or ("Owner" if user.get("role") == "owner" else "Someone"))
+
+
+def audit(action: str, target: str, detail: str | None = None, user: dict | None = None) -> None:
+    """Record who did what. Requests from Ask DAX are marked as done via DAX."""
+    user = user or current_user.get(None) or {"id": None, "first_name": "System"}
+    activity.add(user.get("id"), _name(user), action, target, detail, acting_via.get())
 
 # Device changes requested by Ask DAX wait here until the owner confirms them in the app.
 PENDING_TTL = 300
@@ -285,7 +300,7 @@ def _lists_tool(fn):
     return wrapped
 
 
-tools.update({name: _lists_tool(fn) for name, fn in make_list_tools(list_store).items()})
+tools.update({name: _lists_tool(fn) for name, fn in make_list_tools(list_store, lambda: me()["id"]).items()})
 if frigate.enabled:
     tools["list_camera_detections"] = tool_camera_detections
     specs += CAMERA_TOOLS
@@ -351,6 +366,7 @@ async def unack_alert(alert_id: str) -> dict:
     need("app.systems")
     if not alerts.unacknowledge(alert_id):
         raise HTTPException(status_code=404, detail="no such alert")
+    audit("Reopened alert", alert_id)
     return {"ok": True}
 
 
@@ -359,6 +375,7 @@ async def ack_alert(alert_id: str) -> dict:
     need("app.systems")
     if not alerts.acknowledge(alert_id):
         raise HTTPException(status_code=404, detail="no such alert")
+    audit("Acknowledged alert", alert_id)
     return {"ok": True}
 
 
@@ -377,6 +394,7 @@ async def chat(body: ChatIn) -> dict:
     need("app.askdax")
     collected: list[dict] = []
     _chat_pending.set(collected)
+    acting_via.set("DAX")
     user = me()
     body.context["speaker"] = f"{user.get('first_name', '')} {user.get('last_name', '')}".strip()
     body.context["speaker_is_owner"] = is_owner(user)
@@ -449,6 +467,7 @@ async def confirm_action(action_id: str) -> dict:
         pending_actions.pop(action_id, None)
         raise HTTPException(status_code=410, detail="That request has expired. Ask again.")
     pending_actions.pop(action_id, None)
+    acting_via.set("DAX, confirmed")
     return await _perform(item["entity_id"], item["action"], item["value"])
 
 
@@ -468,6 +487,8 @@ async def _perform(entity_id: str, action: str, value: Optional[float]) -> dict:
         log.exception("home action failed")
         raise HTTPException(status_code=502, detail=f"Home Assistant error: {exc.__class__.__name__}")
     log.info("home action %s %s %s", action, entity_id, value if value is not None else "")
+    from .homeassistant import describe as _describe
+    audit(_describe(entity, entity_id, action, value), entity.get("name", entity_id) if entity else entity_id)
     return {"ok": True, "entity": entity}
 
 
@@ -548,6 +569,7 @@ async def redeem(body: RedeemIn) -> dict:
         raise HTTPException(status_code=401, detail="That invite code is wrong, used or expired.")
     token, user = result
     log.info("invite redeemed for %s %s on %s", user["first_name"], user["last_name"], body.device_name)
+    audit("Signed in on a new device", body.device_name, user=user)
     return {"token": token, "user": public_user(user)}
 
 
@@ -564,16 +586,20 @@ async def save_user(user_id: str, request: Request) -> dict:
     if not isinstance(data, dict):
         raise HTTPException(status_code=400, detail="expected a person")
     data["id"] = user_id
-    return public_user(accounts.save(data))
+    saved = accounts.save(data)
+    audit("Updated access for", _name(saved))
+    return public_user(saved)
 
 
 @app.delete("/api/users/{user_id}", dependencies=[Depends(require_token)])
 async def delete_user(user_id: str) -> dict:
     require_owner()
+    person = accounts.get(user_id)
     try:
         accounts.delete(user_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    audit("Removed", _name(person) if person else user_id)
     return {"ok": True}
 
 
@@ -581,16 +607,78 @@ async def delete_user(user_id: str) -> dict:
 async def invite_user(user_id: str) -> dict:
     require_owner()
     try:
-        return accounts.create_invite(user_id)
+        invite = accounts.create_invite(user_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    audit("Created an invite for", _name(accounts.get(user_id) or {}))
+    return invite
 
 
 @app.post("/api/users/{user_id}/signout", dependencies=[Depends(require_token)])
 async def sign_out_user(user_id: str) -> dict:
     """Sign the person out on every device (they'll need a new invite)."""
     require_owner()
-    return {"devices_removed": accounts.revoke_devices(user_id)}
+    removed = accounts.revoke_devices(user_id)
+    audit("Signed out everywhere", _name(accounts.get(user_id) or {}))
+    return {"devices_removed": removed}
+
+
+# ---------- Activity log ----------
+
+@app.get("/api/activity", dependencies=[Depends(require_token)])
+async def get_activity(person: Optional[str] = None) -> dict:
+    """The owner sees everyone's activity; everyone else sees their own."""
+    user = me()
+    if is_owner(user):
+        return {"events": activity.list(user_id=person)}
+    return {"events": activity.list(user_id=user["id"])}
+
+
+# ---------- Who's home ----------
+
+class PresenceIn(BaseModel):
+    home: bool
+
+
+@app.post("/api/presence", dependencies=[Depends(require_token)])
+async def report_presence(body: PresenceIn) -> dict:
+    """Each phone reports when it arrives at or leaves home."""
+    if presence.set(me()["id"], body.home):
+        audit("Arrived home" if body.home else "Left home", "Home")
+    return {"ok": True}
+
+
+@app.get("/api/presence", dependencies=[Depends(require_token)])
+async def get_presence() -> dict:
+    user = me()
+    if not (user.get("role") in ("owner", "admin") or allows(user, "app.presence")):
+        raise HTTPException(status_code=403, detail="You don't have access to this.")
+    states = presence.all()
+    return {"people": [{
+        "id": u["id"], "first_name": u["first_name"], "last_name": u["last_name"],
+        "home": states.get(u["id"], {}).get("home"), "since": states.get(u["id"], {}).get("since"),
+    } for u in accounts.all() if u.get("active", True)]}
+
+
+# ---------- Server controls ----------
+
+GUEST_ACTIONS = {"start": "start", "shutdown": "shutdown", "reboot": "reboot", "stop": "stop"}
+
+
+@app.post("/api/guests/{node}/{kind}/{vmid}/{action}", dependencies=[Depends(require_token)])
+async def guest_power(node: str, kind: str, vmid: int, action: str) -> dict:
+    """Start, shut down, reboot or force-stop a VM or container. The app asks for Face ID first."""
+    need("app.systems")
+    need(f"node.{node}")
+    if kind not in ("qemu", "lxc") or action not in GUEST_ACTIONS or not _SAFE_NAME.match(node):
+        raise HTTPException(status_code=400, detail="unsupported action")
+    try:
+        task = await proxmox.power(node, kind, vmid, GUEST_ACTIONS[action])
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Proxmox refused: {exc.__class__.__name__}")
+    audit({"start": "Started", "shutdown": "Shut down", "reboot": "Rebooted", "stop": "Force-stopped"}[action],
+          f"{kind.upper()} {vmid} on {node}")
+    return {"ok": True, "task": task}
 
 
 # ---------- Lists ----------
@@ -598,16 +686,27 @@ async def sign_out_user(user_id: str) -> dict:
 @app.get("/api/lists", dependencies=[Depends(require_token)])
 async def get_lists() -> dict:
     need("app.lists")
-    return {"lists": list_store.all()}
+    return {"lists": list_store.all(me()["id"])}
 
 
 @app.put("/api/lists/{list_id}", dependencies=[Depends(require_token)])
 async def put_list(list_id: str, request: Request) -> dict:
-    need("app.lists")
     """The app sends the whole list after each change (last write wins)."""
+    need("app.lists")
     data = await request.json()
     if not isinstance(data, dict):
         raise HTTPException(status_code=400, detail="expected a list object")
+    user_id = me()["id"]
+    existing = list_store.get(list_id)
+    if existing is None:
+        data["owner_id"] = user_id                       # new lists belong to whoever made them
+    else:
+        from .lists import can_see
+        if not can_see(existing, user_id):
+            raise HTTPException(status_code=403, detail="That list isn't shared with you.")
+        data["owner_id"] = existing.get("owner_id", "owner")
+        if user_id != data["owner_id"]:
+            data["shared_with"] = existing.get("shared_with", [])   # only the list's owner changes sharing
     data["id"] = list_id
     return list_store.put(data)
 
@@ -615,8 +714,19 @@ async def put_list(list_id: str, request: Request) -> dict:
 @app.delete("/api/lists/{list_id}", dependencies=[Depends(require_token)])
 async def delete_list(list_id: str) -> dict:
     need("app.lists")
+    existing = list_store.get(list_id)
+    if existing is not None and existing.get("owner_id", "owner") != me()["id"]:
+        raise HTTPException(status_code=403, detail="Only the person who owns a list can delete it.")
     list_store.delete(list_id)
+    audit("Deleted list", existing["title"] if existing else list_id)
     return {"ok": True}
+
+
+@app.get("/api/people/directory", dependencies=[Depends(require_token)])
+async def people_directory() -> dict:
+    """Names only, so anyone can pick who to share a list with."""
+    return {"people": [{"id": u["id"], "first_name": u["first_name"], "last_name": u["last_name"]}
+                       for u in accounts.all() if u.get("active", True)]}
 
 
 # ---------- Dashboard feeds, links ----------

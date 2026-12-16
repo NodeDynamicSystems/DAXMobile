@@ -41,6 +41,12 @@ pveum user token add dax@pve gateway --privsep 0
 
 Put `dax@pve!gateway` in `PROXMOX_TOKEN_ID` and the printed secret in `PROXMOX_TOKEN_SECRET`.
 
+To start, shut down and reboot VMs and containers from the app (Face ID + confirmation, logged in Activity), also give the user power control:
+
+```sh
+pveum acl modify /vms --users dax@pve --roles PVEVMUser
+```
+
 **Uptime Kuma.** Create an API key under *Settings → API Keys* for `KUMA_API_KEY`. Then add a notification under *Settings → Notifications → Webhook* with URL `https://<gateway>.<tailnet>.ts.net/webhooks/kuma?secret=<KUMA_WEBHOOK_SECRET>` (Kuma's host must be on the tailnet; otherwise set `BIND_ADDRESS` to a LAN address Kuma can reach and use `http://<that address>:8088/...`) and body *Preset – application/json*, and apply it to your monitors. Down/up events become alerts in the app and are pushed via ntfy.
 
 **Llama.** Point `LLM_BASE_URL` at Ollama (`http://<host>:11434/v1`) or llama.cpp's server (`http://<host>:8080/v1`), and set `LLM_MODEL` to a model with tool calling (Llama 3.1 or newer). Models without tool support still work; the gateway then injects a status snapshot instead.

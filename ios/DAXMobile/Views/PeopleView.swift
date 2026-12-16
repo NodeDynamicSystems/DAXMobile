@@ -55,6 +55,8 @@ struct DAXUser: Codable, Identifiable, Hashable {
         }
     }
 
+    static let managePeople = "people.manage"
+
     var fullName: String { "\(firstName) \(lastName)".trimmingCharacters(in: .whitespaces) }
     var initials: String { "\(firstName.prefix(1))\(lastName.prefix(1))".uppercased() }
 
@@ -101,7 +103,7 @@ struct PeopleView: View {
                     Button { editing = user } label: { PersonRow(user: user) }
                         .buttonStyle(.plain)
                         .swipeActions {
-                            if user.role != .owner {
+                            if user.role != .owner, app.actingAsOwner || (user.role != .admin && user.id != app.actingUser?.id) {
                                 Button("Remove", role: .destructive) { app.removePerson(user) }
                             }
                         }
@@ -199,6 +201,8 @@ struct PersonEditorView: View {
     @State private var showInvite = false
 
     private var isOwner: Bool { user.role == .owner }
+    /// A people manager (not the owner) can look at admins but not change them.
+    private var readOnly: Bool { !app.actingAsOwner && (user.role == .owner || user.role == .admin) }
     private var isNew: Bool { !app.people.contains { $0.id == user.id } }
 
     var body: some View {
@@ -218,7 +222,12 @@ struct PersonEditorView: View {
                 .listRowBackground(Color.clear)
             }
 
-            if let deletion = user.deletion {
+            if readOnly {
+                Section {
+                    Label("Only the owner can change admins.", systemImage: "lock.fill").foregroundStyle(.secondary)
+                }
+            }
+            if let deletion = user.deletion, app.actingAsOwner {
                 DeletionSection(user: $user, deletion: deletion)
             }
 
@@ -241,10 +250,21 @@ struct PersonEditorView: View {
             if !isOwner {
                 Section {
                     Picker("Role", selection: Binding(get: { user.role }, set: applyRole)) {
-                        ForEach(DAXUser.Role.allCases.filter { $0 != .owner }) { Text($0.title).tag($0) }
+                        ForEach(DAXUser.Role.allCases.filter { $0 != .owner && ($0 != .admin || app.actingAsOwner || user.role == .admin) }) {
+                            Text($0.title).tag($0)
+                        }
+                    }
+                    if user.role == .admin && app.actingAsOwner {
+                        Toggle(isOn: Binding(
+                            get: { user.permissions[DAXUser.managePeople] ?? false },
+                            set: { user.permissions[DAXUser.managePeople] = $0 })) {
+                            Label("Can manage people", systemImage: "person.2.badge.gearshape.fill")
+                        }
                     }
                 } footer: {
-                    Text(user.role.summary)
+                    Text(user.role == .admin
+                         ? "Everything except managing people. Turn on Can manage people to let them add, invite and change members and guests. Only you can change admins."
+                         : user.role.summary)
                 }
 
                 ForEach(app.accessGroups, id: \.self) { group in
@@ -321,6 +341,7 @@ struct PersonEditorView: View {
                 }
             }
         }
+        .disabled(readOnly)
         .navigationTitle(isNew ? "Add person" : user.fullName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -330,7 +351,7 @@ struct PersonEditorView: View {
                     app.savePerson(user)
                     dismiss()
                 }
-                .disabled(user.firstName.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(readOnly || user.firstName.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
         .confirmationDialog("Remove \(user.fullName)?", isPresented: $confirmRemove, titleVisibility: .visible) {
@@ -364,8 +385,10 @@ struct PersonEditorView: View {
     }
 
     private func applyRole(_ role: DAXUser.Role) {
+        let manages = user.permissions[DAXUser.managePeople]
         user.role = role
         if role != .custom { user.permissions = app.presetPermissions(for: role) }
+        if role == .admin, let manages { user.permissions[DAXUser.managePeople] = manages }
         if role == .guest && user.schedule == nil { user.schedule = AccessSchedule() }
     }
 }
@@ -441,7 +464,10 @@ struct MeResponse: Decodable {
     let user: DAXUser
     let isOwner: Bool
     let withinSchedule: Bool
-    enum CodingKeys: String, CodingKey { case user, isOwner = "is_owner", withinSchedule = "within_schedule" }
+    let canManagePeople: Bool?
+    enum CodingKeys: String, CodingKey {
+        case user, isOwner = "is_owner", withinSchedule = "within_schedule", canManagePeople = "can_manage_people"
+    }
 }
 
 struct UsersResponse: Decodable { let users: [DAXUser] }

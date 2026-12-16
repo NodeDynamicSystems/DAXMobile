@@ -506,7 +506,7 @@ final class PlaceMonitor: NSObject, ObservableObject {
         content.subtitle = "DAX"
         content.sound = .default
         let request = UNNotificationRequest(identifier: "place-\(UUID().uuidString)", content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request)
+        try? await UNUserNotificationCenter.current().add(request)
     }
 }
 

@@ -70,13 +70,15 @@ struct SettingsView: View {
                 Text("Uses one area about 150 m around home. Your phone only reports arriving and leaving, never where you are. Needs location set to Always.")
             }
 
-            if app.isOwner && (DemoMode.isOn ? app.viewAs == nil : true) {
+            if app.canManagePeople {
             Section("Household") {
                 NavigationLink { PeopleView() } label: {
                     Label("People & Access", systemImage: "person.2.fill")
                 }
-                NavigationLink { RoutinesView() } label: {
-                    Label("Routines", systemImage: "sparkles")
+                if app.actingAsOwner {
+                    NavigationLink { RoutinesView() } label: {
+                        Label("Routines", systemImage: "sparkles")
+                    }
                 }
             }
             }

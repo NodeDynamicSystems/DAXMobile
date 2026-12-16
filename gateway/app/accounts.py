@@ -20,6 +20,7 @@ from .config import Settings
 
 INVITE_TTL = 48 * 3600
 ROLES = ("owner", "admin", "member", "guest", "custom")
+MANAGE_PEOPLE = "people.manage"     # owner-granted: an admin who can look after people
 
 
 def _hash(value: str) -> str:
@@ -179,7 +180,7 @@ def is_owner(user: dict) -> bool:
 
 
 def allows(user: dict, resource: str) -> bool:
-    """Owner and admin may do everything (admins can't manage people); others need the switch."""
+    """Owner and admin may do everything (people management needs MANAGE_PEOPLE too); others need the switch."""
     if user.get("role") in ("owner", "admin"):
         return True
     return bool(user.get("permissions", {}).get(resource))

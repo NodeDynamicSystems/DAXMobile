@@ -14,7 +14,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 from . import config
-from .accounts import OWNER_ID, Accounts, allows, is_owner, public_user, within_schedule
+from .accounts import MANAGE_PEOPLE, OWNER_ID, Accounts, allows, is_owner, public_user, within_schedule
 from .activity import ActivityLog, Presence
 from .backups import Backups
 from .errands import ERRAND_TOOLS, PLACE_NAMES, Errands, decision_prompt, make_errand_tools, parse_decision
@@ -85,7 +85,23 @@ def need(resource: str) -> None:
 
 def require_owner() -> None:
     if not is_owner(me()):
-        raise HTTPException(status_code=403, detail="Only the owner can manage people.")
+        raise HTTPException(status_code=403, detail="Only the owner can do this.")
+
+
+def can_manage_people(user: dict) -> bool:
+    """The owner, and admins the owner has given 'Manage people'."""
+    return is_owner(user) or (user.get("role") == "admin" and bool(user.get("permissions", {}).get(MANAGE_PEOPLE)))
+
+
+def require_people_manager(target_id: str | None = None) -> None:
+    """People managers may look after members, guests and custom roles. Only the owner manages admins."""
+    user = me()
+    if not can_manage_people(user):
+        raise HTTPException(status_code=403, detail="You can't manage people.")
+    if target_id and not is_owner(user):
+        target = accounts.get(target_id)
+        if target and target.get("role") in ("owner", "admin") and target_id != user["id"]:
+            raise HTTPException(status_code=403, detail="Only the owner can change admins.")
 
 
 async def home_area_ids() -> dict[str, str]:
@@ -558,7 +574,8 @@ async def inbox_delete(item_id: str) -> dict:
 @app.get("/api/me", dependencies=[Depends(require_token)])
 async def get_me() -> dict:
     user = me()
-    return {"user": public_user(user), "is_owner": is_owner(user), "within_schedule": within_schedule(user)}
+    return {"user": public_user(user), "is_owner": is_owner(user), "within_schedule": within_schedule(user),
+            "can_manage_people": can_manage_people(user)}
 
 
 class RedeemIn(BaseModel):
@@ -581,19 +598,29 @@ async def redeem(body: RedeemIn) -> dict:
 
 @app.get("/api/users", dependencies=[Depends(require_token)])
 async def list_users() -> dict:
-    require_owner()
+    require_people_manager()
     return {"users": [public_user(u) for u in accounts.all()]}
 
 
 @app.put("/api/users/{user_id}", dependencies=[Depends(require_token)])
 async def save_user(user_id: str, request: Request) -> dict:
-    require_owner()
+    require_people_manager(user_id)
     data = await request.json()
     if not isinstance(data, dict):
         raise HTTPException(status_code=400, detail="expected a person")
     data["id"] = user_id
     existing = accounts.get(user_id) or {}
     if "deletion" not in data:
+        data["deletion"] = existing.get("deletion")
+    if not is_owner(me()):
+        # Managers can't make admins or hand out "Manage people", and can't change their own access.
+        if user_id == me()["id"]:
+            raise HTTPException(status_code=403, detail="Ask the owner to change your own access.")
+        if data.get("role") in ("owner", "admin"):
+            raise HTTPException(status_code=403, detail="Only the owner can make someone an admin.")
+        perms = data.get("permissions") if isinstance(data.get("permissions"), dict) else {}
+        perms[MANAGE_PEOPLE] = bool(existing.get("permissions", {}).get(MANAGE_PEOPLE))
+        data["permissions"] = perms
         data["deletion"] = existing.get("deletion")
     saved = accounts.save(data)
     audit("Updated access for", _name(saved))
@@ -603,7 +630,9 @@ async def save_user(user_id: str, request: Request) -> dict:
 @app.delete("/api/users/{user_id}", dependencies=[Depends(require_token)])
 async def delete_user(user_id: str) -> dict:
     """Removing someone ends their access now. Their data is kept for 180 days (or longer on hold)."""
-    require_owner()
+    require_people_manager(user_id)
+    if user_id == me()["id"]:
+        raise HTTPException(status_code=400, detail="Use 'Delete my data' to leave.")
     person = accounts.get(user_id)
     if person is None:
         raise HTTPException(status_code=404, detail="No such person.")
@@ -619,7 +648,7 @@ async def delete_user(user_id: str) -> dict:
 
 @app.post("/api/users/{user_id}/invite", dependencies=[Depends(require_token)])
 async def invite_user(user_id: str) -> dict:
-    require_owner()
+    require_people_manager(user_id)
     try:
         invite = accounts.create_invite(user_id)
     except ValueError as exc:
@@ -631,7 +660,7 @@ async def invite_user(user_id: str) -> dict:
 @app.post("/api/users/{user_id}/signout", dependencies=[Depends(require_token)])
 async def sign_out_user(user_id: str) -> dict:
     """Sign the person out on every device (they'll need a new invite)."""
-    require_owner()
+    require_people_manager(user_id)
     removed = accounts.revoke_devices(user_id)
     audit("Signed out everywhere", _name(accounts.get(user_id) or {}))
     return {"devices_removed": removed}

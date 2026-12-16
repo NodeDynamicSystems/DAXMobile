@@ -299,7 +299,7 @@ enum DemoMode {
                                       "camera.front_door", "camera.driveway", "camera.backyard", "camera.garage",
                                       "entity.lock.front_door", "entity.cover.garage_door",
                                       "area.living_room", "area.kitchen", "area.bedroom", "area.garage", "area.outside",
-                                      "node.pve-r720", "node.pve-r740", "node.pve-nuc"])),
+                                      "node.pve-r720", "node.pve-r740", "node.pve-nuc", "people.manage"])),
             DAXUser(id: "sam", firstName: "Sam", lastName: "Rivera", role: .guest, faceEnrolled: true,
                     permissions: ["entity.lock.front_door": true],
                     schedule: AccessSchedule(days: [7], startMinutes: 9 * 60, endMinutes: 18 * 60)),

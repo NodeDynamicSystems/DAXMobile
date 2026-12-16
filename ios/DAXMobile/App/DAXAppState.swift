@@ -58,6 +58,16 @@ final class DAXAppState: ObservableObject {
     // everyone else joins with an invite and gets only what the owner allowed.
     @Published var me: DAXUser?
     @Published var isOwner = true
+    @Published var managesPeople = false       // an admin the owner allowed to manage people
+
+    /// The owner using the app (in demo: not previewing someone else).
+    var actingAsOwner: Bool { DemoMode.isOn ? viewAs == nil : isOwner }
+
+    var canManagePeople: Bool {
+        if actingAsOwner { return true }
+        guard let user = actingUser else { return false }
+        return DemoMode.isOn ? (user.role == .admin && user.permissions[DAXUser.managePeople] == true) : managesPeople
+    }
     @Published var withinSchedule = true
     /// Demo mode only: preview the app as another person would see it.
     @Published var viewAs: DAXUser? {
@@ -267,6 +277,7 @@ final class DAXAppState: ObservableObject {
             let identity = try await client.me()
             me = identity.user
             isOwner = identity.isOwner
+            managesPeople = identity.canManagePeople ?? identity.isOwner
             withinSchedule = identity.withinSchedule
         } catch DAXAPIError.unauthorized {
             connectionError = "This phone was signed out by the owner. Pair again with a new invite."
@@ -333,7 +344,7 @@ final class DAXAppState: ObservableObject {
             saveListsLocally()
         }
 
-        if isOwner, let remote = try? await client.users().users { people = remote }
+        if canManagePeople, let remote = try? await client.users().users { people = remote }
         if can("app.lists"), let remote = try? await client.directory().people { directory = remote }
         if canSeePresence, let remote = try? await client.presence().people { presence = remote }
 

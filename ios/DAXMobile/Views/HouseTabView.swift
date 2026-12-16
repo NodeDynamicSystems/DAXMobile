@@ -7,17 +7,20 @@ struct HouseTabView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Show", selection: $segment) {
-                Text("Devices").tag(0)
-                Text("Cameras").tag(1)
+            if app.canUseHouse && app.can("app.cameras") {
+                Picker("Show", selection: $segment) {
+                    Text("Devices").tag(0)
+                    Text("Cameras").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+                .padding(.bottom, 6)
             }
-            .pickerStyle(.segmented)
-            .padding(.horizontal)
-            .padding(.bottom, 6)
 
-            switch segment {
-            case 0: HouseView()
-            default: CamerasView()
+            if app.canUseHouse && (segment == 0 || !app.can("app.cameras")) {
+                HouseView()
+            } else {
+                CamerasView()
             }
         }
         .background(DAXTheme.background.ignoresSafeArea())

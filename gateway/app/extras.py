@@ -42,9 +42,14 @@ class Inbox:
                 created_at REAL NOT NULL, read INTEGER NOT NULL DEFAULT 0, sensitive INTEGER NOT NULL DEFAULT 0,
                 source TEXT NOT NULL, link TEXT, attachment_name TEXT);
         """)
+        columns = {r[1] for r in self._db.execute("PRAGMA table_info(inbox)")}
+        if "user_id" not in columns:   # added when accounts arrived; NULL means the owner
+            self._db.execute("ALTER TABLE inbox ADD COLUMN user_id TEXT")
+            self._db.commit()
 
-    def list(self, limit: int = 200) -> list[dict]:
-        rows = self._db.execute("SELECT * FROM inbox ORDER BY created_at DESC LIMIT ?", (limit,))
+    def list(self, limit: int = 200, user_id: str = "owner") -> list[dict]:
+        rows = self._db.execute(
+            "SELECT * FROM inbox WHERE COALESCE(user_id, 'owner') = ? ORDER BY created_at DESC LIMIT ?", (user_id, limit))
         return [{
             "id": r["id"], "kind": r["kind"], "title": r["title"], "body": r["body"], "created_at": r["created_at"],
             "read": bool(r["read"]), "sensitive": bool(r["sensitive"]), "source": r["source"],
@@ -52,23 +57,24 @@ class Inbox:
         } for r in rows]
 
     def add(self, title: str, body: str, kind: str = "message", sensitive: bool = False, source: str = "DAX",
-            link: str | None = None, attachment_name: str | None = None) -> dict:
+            link: str | None = None, attachment_name: str | None = None, user_id: str = "owner") -> dict:
         item_id = uuid.uuid4().hex[:12]
         self._db.execute(
-            "INSERT INTO inbox (id, kind, title, body, created_at, sensitive, source, link, attachment_name) "
-            "VALUES (?,?,?,?,?,?,?,?,?)",
-            (item_id, kind, title, body, time.time(), int(sensitive), source, link, attachment_name))
+            "INSERT INTO inbox (id, kind, title, body, created_at, sensitive, source, link, attachment_name, user_id) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (item_id, kind, title, body, time.time(), int(sensitive), source, link, attachment_name, user_id))
         self._db.execute("DELETE FROM inbox WHERE created_at < ?", (time.time() - 90 * 86400,))
         self._db.commit()
-        return next(i for i in self.list(limit=5) if i["id"] == item_id)
+        return next(i for i in self.list(limit=5, user_id=user_id) if i["id"] == item_id)
 
-    def set_read(self, item_id: str, read: bool) -> bool:
-        cur = self._db.execute("UPDATE inbox SET read = ? WHERE id = ?", (int(read), item_id))
+    def set_read(self, item_id: str, read: bool, user_id: str = "owner") -> bool:
+        cur = self._db.execute("UPDATE inbox SET read = ? WHERE id = ? AND COALESCE(user_id, 'owner') = ?",
+                               (int(read), item_id, user_id))
         self._db.commit()
         return cur.rowcount > 0
 
-    def delete(self, item_id: str) -> bool:
-        cur = self._db.execute("DELETE FROM inbox WHERE id = ?", (item_id,))
+    def delete(self, item_id: str, user_id: str = "owner") -> bool:
+        cur = self._db.execute("DELETE FROM inbox WHERE id = ? AND COALESCE(user_id, 'owner') = ?", (item_id, user_id))
         self._db.commit()
         return cur.rowcount > 0
 

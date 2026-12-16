@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 /// Central app state shared by every screen.
 @MainActor
@@ -51,8 +52,33 @@ final class DAXAppState: ObservableObject {
     private var deletedLists: Set<String> = Set(LocalStore.load([String].self, "lists-deleted") ?? [])
     let places = PlaceMonitor()
 
+    // Who is signed in on this phone. The owner pairs with the gateway's master token;
+    // everyone else joins with an invite and gets only what the owner allowed.
+    @Published var me: DAXUser?
+    @Published var isOwner = true
+    @Published var withinSchedule = true
+    /// Demo mode only: preview the app as another person would see it.
+    @Published var viewAs: DAXUser?
+    /// An invite link that was opened (daxmobile://join?server=…&code=…), waiting to be used.
+    @Published var pendingJoin: JoinLink?
+
+    struct JoinLink: Equatable { let server: String; let code: String }
+
+    func handle(_ url: URL) {
+        guard url.scheme == "daxmobile", url.host == "join",
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              let server = items.first(where: { $0.name == "server" })?.value,
+              let code = items.first(where: { $0.name == "code" })?.value else { return }
+        // Opening an invite on a phone that's already set up switches it to the invited person.
+        if isPaired || DemoMode.isOn {
+            DemoMode.setEnabled(false)
+            unlink()
+        }
+        pendingJoin = JoinLink(server: server, code: code)
+    }
+
     // People & Access, Routines
-    @Published var people: [DAXUser] = LocalStore.load([DAXUser].self, "people") ?? [DAXUser(firstName: "You", lastName: "", role: .owner)]
+    @Published var people: [DAXUser] = LocalStore.load([DAXUser].self, "people-v2") ?? [DAXUser(id: "owner", firstName: "You", lastName: "", role: .owner)]
     @Published var routines: [Routine] = LocalStore.load([Routine].self, "routines") ?? DemoMode.defaultRoutines
 
     // Systems
@@ -62,9 +88,12 @@ final class DAXAppState: ObservableObject {
     // Navigation
     @Published var selectedTab = 0
 
-    var unreadCount: Int { inbox.filter { !$0.read }.count + activeAlerts.count }
+    var unreadCount: Int {
+        inbox.filter { !$0.read }.count + activeAlerts.count + lists.reduce(0) { $0 + $1.suggestions.count }
+    }
 
     let permissions = PermissionsManager()
+    let watch = WatchBridge()
     private let contextProvider = ContextProvider()
     private var client: DAXAPIClient?
 
@@ -76,6 +105,8 @@ final class DAXAppState: ObservableObject {
             conversations = LocalStore.load([Conversation].self, "conversations") ?? []
             if let saved = DAXServerConfig.load() { apply(saved) }
         }
+        // Also answers the Watch when iOS wakes the app in the background for it.
+        watch.start(self)
     }
 
     private func loadDemo() {
@@ -100,10 +131,13 @@ final class DAXAppState: ObservableObject {
         cameras = DemoMode.cameras
         cameraEvents = DemoMode.cameraEvents
         lists = LocalStore.load([DAXList].self, "lists") ?? DemoMode.lists
-        people = LocalStore.load([DAXUser].self, "people") ?? DemoMode.people
+        people = LocalStore.load([DAXUser].self, "people-v2") ?? DemoMode.people
         routines = LocalStore.load([Routine].self, "routines") ?? DemoMode.routines
         ops = DemoMode.ops
-        if DemoMode.isScreenshotRun { selectedTab = DemoMode.tab }
+        if DemoMode.isScreenshotRun {
+            selectedTab = DemoMode.tab
+            if let id = UserDefaults.standard.string(forKey: "DAXViewAs") { viewAs = people.first { $0.id == id } }
+        }
         lastRefresh = Date()
     }
 
@@ -146,6 +180,8 @@ final class DAXAppState: ObservableObject {
         summary = nil; nodes = []; guests = []; monitors = []; alerts = []; chat = []; home = nil
         conversations = LocalStore.load([Conversation].self, "conversations") ?? []
         currentConversationID = nil
+        me = nil
+        isOwner = true
         gatewayHealth = nil; lastRefresh = nil; connectionError = nil
     }
 
@@ -179,52 +215,79 @@ final class DAXAppState: ObservableObject {
         isRefreshing = true
         defer { isRefreshing = false }
 
-        async let healthTask = client.health()
-        async let summaryTask = client.summary()
-        async let nodesTask = client.nodes()
-        async let monitorsTask = client.monitors()
-        async let alertsTask = client.alerts()
-        async let homeTask = client.home()
-        await pushDirtyLists(client)
-        async let listsTask = client.lists()
-        async let inboxTask = client.inbox()
-        async let opsTask = client.ops()
-        async let camerasTask = client.cameras()
-        async let eventsTask = client.cameraEvents()
-
         var errors: [String] = []
-        do { gatewayHealth = try await healthTask } catch { errors.append(error.localizedDescription) }
-        do { summary = try await summaryTask } catch { errors.append(error.localizedDescription) }
+        // Who am I? Everything else depends on this person's permissions.
         do {
-            let n = try await nodesTask
-            nodes = n.nodes.sorted { $0.name < $1.name }
-            guests = n.guests.sorted { ($0.node, $0.vmid) < ($1.node, $1.vmid) }
-        } catch { errors.append(error.localizedDescription) }
-        do { monitors = try await monitorsTask.monitors.sorted(by: monitorOrder) } catch { errors.append(error.localizedDescription) }
-        do { alerts = try await alertsTask.alerts.sorted { $0.createdAt > $1.createdAt } } catch { errors.append(error.localizedDescription) }
-
-        do {
-            home = try await homeTask
-            homeError = nil
-        } catch DAXAPIError.badStatus(404, _) {
-            home = nil          // Home Assistant isn't configured on the gateway
-            homeError = nil
+            let identity = try await client.me()
+            me = identity.user
+            isOwner = identity.isOwner
+            withinSchedule = identity.withinSchedule
+        } catch DAXAPIError.unauthorized {
+            connectionError = "This phone was signed out by the owner. Pair again with a new invite."
+            return
         } catch {
-            homeError = error.localizedDescription
+            errors.append(error.localizedDescription)
         }
 
+        async let healthTask = client.health()
+        await pushDirtyLists(client)
+        async let inboxTask = client.inbox()
+
+        do { gatewayHealth = try await healthTask } catch { errors.append(error.localizedDescription) }
         if let items = try? await inboxTask.items { inbox = items }
-        if let remote = try? await listsTask.lists {
+
+        if can("app.systems") {
+            async let summaryTask = client.summary()
+            async let nodesTask = client.nodes()
+            async let monitorsTask = client.monitors()
+            async let alertsTask = client.alerts()
+            async let opsTask = client.ops()
+            do { summary = try await summaryTask } catch { errors.append(error.localizedDescription) }
+            do {
+                let n = try await nodesTask
+                nodes = n.nodes.sorted { $0.name < $1.name }
+                guests = n.guests.sorted { ($0.node, $0.vmid) < ($1.node, $1.vmid) }
+            } catch { errors.append(error.localizedDescription) }
+            do { monitors = try await monitorsTask.monitors.sorted(by: monitorOrder) } catch { errors.append(error.localizedDescription) }
+            do { alerts = try await alertsTask.alerts.sorted { $0.createdAt > $1.createdAt } } catch { errors.append(error.localizedDescription) }
+            if let feeds = try? await opsTask { ops = feeds }
+            if links.isEmpty { await loadLinksFromGateway() }
+        } else {
+            summary = nil; nodes = []; guests = []; monitors = []; alerts = []; ops = nil
+        }
+
+        if canUseHouse {
+            do {
+                home = try await client.home()
+                homeError = nil
+            } catch DAXAPIError.badStatus(404, _) {
+                home = nil          // Home Assistant isn't configured on the gateway
+                homeError = nil
+            } catch {
+                homeError = error.localizedDescription
+            }
+        } else {
+            home = nil
+        }
+
+        if can("app.cameras") {
+            async let camerasTask = client.cameras()
+            async let eventsTask = client.cameraEvents()
+            if let list = try? await camerasTask.cameras { cameras = list }
+            if let list = try? await eventsTask.events { cameraEvents = list }
+        } else {
+            cameras = []; cameraEvents = []
+        }
+
+        if can("app.lists"), let remote = try? await client.lists().lists {
             // Server wins, except for lists changed here that haven't reached it yet.
             let local = Dictionary(uniqueKeysWithValues: lists.map { ($0.id, $0) })
             lists = remote.filter { !deletedLists.contains($0.id) }.map { dirtyLists.contains($0.id) ? (local[$0.id] ?? $0) : $0 }
                 + lists.filter { list in dirtyLists.contains(list.id) && !remote.contains { $0.id == list.id } }
             saveListsLocally()
         }
-        if let feeds = try? await opsTask { ops = feeds }
-        if let list = try? await camerasTask.cameras { cameras = list }
-        if let list = try? await eventsTask.events { cameraEvents = list }
-        if links.isEmpty { await loadLinksFromGateway() }
+
+        if isOwner, let remote = try? await client.users().users { people = remote }
 
         connectionError = errors.first
         if errors.count < 5 { lastRefresh = Date() }
@@ -236,19 +299,19 @@ final class DAXAppState: ObservableObject {
         return (rank(a.status), a.name.lowercased()) < (rank(b.status), b.name.lowercased())
     }
 
-    func acknowledge(_ alert: DAXAlert) async {
-        if DemoMode.isOn {
-            alerts = alerts.map {
-                $0.id == alert.id
-                    ? DAXAlert(id: $0.id, severity: $0.severity, title: $0.title, message: $0.message,
-                               source: $0.source, createdAt: $0.createdAt, acknowledged: true)
-                    : $0
-            }
-            return
+    func acknowledge(_ alert: DAXAlert) async { await setAcknowledged(alert, true) }
+
+    /// Acknowledge, or reopen an alert you acknowledged earlier.
+    func setAcknowledged(_ alert: DAXAlert, _ acknowledged: Bool) async {
+        alerts = alerts.map {
+            $0.id == alert.id
+                ? DAXAlert(id: $0.id, severity: $0.severity, title: $0.title, message: $0.message,
+                           source: $0.source, createdAt: $0.createdAt, acknowledged: acknowledged)
+                : $0
         }
-        guard let client else { return }
+        guard !DemoMode.isOn, let client else { return }
         do {
-            try await client.acknowledge(alertID: alert.id)
+            try await client.setAcknowledged(alertID: alert.id, acknowledged)
             alerts = try await client.alerts().alerts.sorted { $0.createdAt > $1.createdAt }
         } catch {
             connectionError = error.localizedDescription
@@ -540,13 +603,102 @@ final class DAXAppState: ObservableObject {
 
     func savePerson(_ user: DAXUser) {
         if let i = people.firstIndex(where: { $0.id == user.id }) { people[i] = user } else { people.append(user) }
-        LocalStore.save(people, "people")
+        LocalStore.save(people, "people-v2")
+        if !DemoMode.isOn, let client {
+            Task {
+                do { _ = try await client.saveUser(user) } catch { connectionError = "Couldn't save \(user.firstName): \(error.localizedDescription)" }
+            }
+        }
     }
 
     func removePerson(_ user: DAXUser) {
         guard user.role != .owner else { return }
         people.removeAll { $0.id == user.id }
-        LocalStore.save(people, "people")
+        LocalStore.save(people, "people-v2")
+        if !DemoMode.isOn, let client { Task { try? await client.deleteUser(id: user.id) } }
+    }
+
+    /// A one-time invite for someone, as a link the Camera app or a tap opens:
+    /// daxmobile://join?server=<gateway>&code=<code>
+    func makeInvite(for user: DAXUser) async throws -> (code: String, link: URL, expires: Date) {
+        let code: String
+        let expires: Date
+        if DemoMode.isOn {
+            code = "DEMO7K2QXP"
+            expires = Date().addingTimeInterval(48 * 3600)
+        } else {
+            guard let client else { throw DAXAPIError.invalidResponse }
+            _ = try await client.saveUser(user)          // make sure the person exists on the gateway
+            let invite = try await client.invite(userID: user.id)
+            code = invite.code
+            expires = invite.expiresAt
+        }
+        var parts = URLComponents()
+        parts.scheme = "daxmobile"
+        parts.host = "join"
+        parts.queryItems = [URLQueryItem(name: "server", value: config?.baseURL.absoluteString ?? DemoMode.config.baseURL.absoluteString),
+                            URLQueryItem(name: "code", value: code)]
+        return (code, parts.url!, expires)
+    }
+
+    func signOutEverywhere(_ user: DAXUser) async {
+        guard !DemoMode.isOn, let client else { return }
+        try? await client.signOutEverywhere(userID: user.id)
+        await refresh()
+    }
+
+    // MARK: Permissions in the app (the gateway enforces them too)
+
+    /// The person whose permissions the app follows: in demo, whoever you're previewing.
+    var actingUser: DAXUser? { DemoMode.isOn ? viewAs : me }
+
+    func can(_ resource: String) -> Bool {
+        guard let user = actingUser else { return true }      // owner with the master token
+        if user.role == .owner || user.role == .admin { return true }
+        return user.permissions[resource] ?? false
+    }
+
+    func canSee(_ entity: HomeEntity) -> Bool {
+        guard let user = actingUser, user.role != .owner, user.role != .admin else { return true }
+        // Doors, locks and the garage have their own switch, so a guest can get just the front door.
+        if entity.domain == "lock" || entity.domain == "cover" { return can("entity.\(entity.entityId)") }
+        guard can("app.house") else { return false }
+        guard let area = entity.area else { return false }
+        let areaID = home?.areas.first { $0.name == area }?.id ?? area
+        return can("area.\(areaID)")
+    }
+
+    func canSee(_ camera: FrigateCamera) -> Bool { can("app.cameras") && can("camera.\(camera.name)") }
+
+    /// Home Assistant data as the acting person may see it.
+    var visibleHome: HomeResponse? {
+        guard let home else { return nil }
+        guard actingUser != nil else { return home }
+        let entities = home.entities.filter(canSee)
+        let used = Set(entities.compactMap(\.area))
+        return HomeResponse(areas: home.areas.filter { used.contains($0.name) }, entities: entities)
+    }
+
+    var visibleCameras: [FrigateCamera] { cameras.filter(canSee) }
+
+    /// House devices, or at least one door/lock someone was given on its own.
+    var canUseHouse: Bool {
+        if can("app.house") { return true }
+        guard let user = actingUser else { return true }
+        return user.permissions.contains { $0.key.hasPrefix("entity.") && $0.value }
+    }
+
+    /// Join a gateway with an invite code (family and friends).
+    func join(address: String, code: String) async throws {
+        guard let url = DAXServerConfig.normalizedURL(from: address) else { throw DAXAPIError.invalidAddress }
+        let deviceName = await MainActor.run { UIDevice.current.name }
+        let result = try await DAXAPIClient.redeem(baseURL: url, code: code, deviceName: deviceName)
+        let config = DAXServerConfig(baseURL: url, token: result.token)
+        config.save()
+        apply(config)
+        me = result.user
+        isOwner = false
+        await refresh()
     }
 
     // MARK: Routines
@@ -590,6 +742,10 @@ final class DAXAppState: ObservableObject {
         inbox[index].read = read
         if DemoMode.isOn { LocalStore.save(inbox, "inbox"); return }
         try? await client?.setInboxRead(id: item.id, read: read)
+    }
+
+    func markAllRead() async {
+        for item in inbox where !item.read { await setRead(item, true) }
     }
 
     func deleteInbox(_ item: InboxItem) async {

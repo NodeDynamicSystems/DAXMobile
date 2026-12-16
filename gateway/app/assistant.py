@@ -234,6 +234,9 @@ class Assistant:
             "Use send_to_phone for anything the owner should keep or come back to.",
             "",
             f"Current time: {context.get('now', 'unknown')} ({context.get('timezone', 'unknown')}).",
+            ("You are talking to the owner." if context.get("speaker_is_owner", True) else
+             f"You are talking to {context.get('speaker') or 'a household member'}, not the owner. They only have "
+             "access to what the owner allowed; if a tool says they aren't allowed, tell them politely."),
         ]
         loc = context.get("location")
         if loc:

@@ -48,6 +48,7 @@ shot 06-ask-dax      -DAXTab 2
 shot 07-history      -DAXScreen history
 shot 08-voice        -DAXScreen voice
 shot 09-inbox        -DAXTab 3
+shot 09b-alerts      -DAXTab 3 -DAXScreen alerts
 shot 10-briefing     -DAXScreen briefing
 shot 11-links        -DAXTab 4
 shot 12-servers      -DAXTab 4 -DAXScreen servers
@@ -56,8 +57,70 @@ shot 14-settings     -DAXScreen settings
 shot 15-people       -DAXScreen people
 shot 16-person       -DAXScreen person
 shot 17-routines     -DAXScreen routines
+shot 17b-invite      -DAXScreen invite
+shot 17c-as-alex     -DAXTab 0 -DAXViewAs alex
+shot 17d-as-sam      -DAXTab 0 -DAXViewAs sam
 shot 18-permissions  -DAXScreen permissions
 shot 19-pairing      -DAXScreen pairing
 
 xcrun simctl shutdown "$UDID" || true
 xcrun simctl delete "$UDID" || true
+
+# ---- Apple Watch ----
+WATCH_APP="$(dirname "$APP")/../Debug-watchsimulator/DAXWatch.app"
+if [ -d "$WATCH_APP" ]; then
+  read -r WRUNTIME WDEVTYPE < <(xcrun simctl list -j runtimes | python3 -c '
+import json, sys
+rts = [r for r in json.load(sys.stdin)["runtimes"] if r["platform"] == "watchOS" and r["isAvailable"]]
+rt = sorted(rts, key=lambda r: [int(x) for x in r["version"].split(".")])[-1]
+types = [d for d in rt["supportedDeviceTypes"] if "Ultra" not in d["name"]]
+d = types[-1]
+print(rt["identifier"], d["identifier"])
+') || true
+  if [ -n "${WRUNTIME:-}" ]; then
+    WUDID=$(xcrun simctl create DAXWatchShots "$WDEVTYPE" "$WRUNTIME")
+    xcrun simctl boot "$WUDID"
+    xcrun simctl bootstatus "$WUDID" -b > /dev/null
+    xcrun simctl install "$WUDID" "$WATCH_APP"
+    WID=com.nodedynamics.DAXMobile.watchkitapp
+    xcrun simctl launch "$WUDID" "$WID" -DAXDemo YES > /dev/null; sleep 8
+    for page in 0 1 2 3 4; do
+      xcrun simctl terminate "$WUDID" "$WID" > /dev/null 2>&1 || true
+      xcrun simctl launch "$WUDID" "$WID" -DAXDemo YES -DAXPage $page > /dev/null
+      sleep 4
+      xcrun simctl io "$WUDID" screenshot --type=png "$OUT/watch-$page.png" > /dev/null
+      echo "captured watch-$page"
+    done
+    xcrun simctl shutdown "$WUDID" || true
+    xcrun simctl delete "$WUDID" || true
+  fi
+else
+  echo "No watch app at $WATCH_APP"
+fi
+
+# ---- iPad ----
+read -r PRUNTIME PDEVTYPE < <(xcrun simctl list -j runtimes | python3 -c '
+import json, sys
+rts = [r for r in json.load(sys.stdin)["runtimes"] if r["platform"] == "iOS" and r["isAvailable"]]
+rt = sorted(rts, key=lambda r: [int(x) for x in r["version"].split(".")])[-1]
+types = [d for d in rt["supportedDeviceTypes"] if d["productFamily"] == "iPad" and "Pro" in d["name"] and "11" in d["name"]]
+types = types or [d for d in rt["supportedDeviceTypes"] if d["productFamily"] == "iPad"]
+print(rt["identifier"], types[-1]["identifier"])
+') || true
+if [ -n "${PRUNTIME:-}" ]; then
+  PUDID=$(xcrun simctl create DAXiPadShots "$PDEVTYPE" "$PRUNTIME")
+  xcrun simctl boot "$PUDID"
+  xcrun simctl bootstatus "$PUDID" -b > /dev/null
+  xcrun simctl ui "$PUDID" appearance dark
+  xcrun simctl install "$PUDID" "$APP"
+  xcrun simctl launch "$PUDID" "$BUNDLE_ID" -DAXDemo YES > /dev/null; sleep 8
+  for tab in 0 1 4; do
+    xcrun simctl terminate "$PUDID" "$BUNDLE_ID" > /dev/null 2>&1 || true
+    xcrun simctl launch "$PUDID" "$BUNDLE_ID" -DAXDemo YES -DAXTab $tab > /dev/null
+    sleep 4
+    xcrun simctl io "$PUDID" screenshot --type=png "$OUT/ipad-$tab.png" > /dev/null
+    echo "captured ipad-$tab"
+  done
+  xcrun simctl shutdown "$PUDID" || true
+  xcrun simctl delete "$PUDID" || true
+fi

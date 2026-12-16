@@ -10,11 +10,33 @@ struct SettingsView: View {
         Form {
             if DemoMode.isOn {
                 Section {
+                    Picker("View the app as", selection: Binding(
+                        get: { app.viewAs?.id ?? "" },
+                        set: { id in app.viewAs = id.isEmpty ? nil : app.people.first { $0.id == id } })) {
+                        Text("Me (owner)").tag("")
+                        ForEach(app.people.filter { $0.role != .owner }) { Text("\($0.fullName) · \($0.role.title)").tag($0.id) }
+                    }
                     Button("Leave demo mode") { app.exitDemo() }
                 } header: {
                     Text("Demo mode")
                 } footer: {
-                    Text("You're seeing sample data. Leave demo mode to pair with your DAX gateway once your server is back online.")
+                    Text("Preview exactly what a family member or guest would see with their permissions. Leave demo mode to pair with your DAX gateway once your server is back online.")
+                }
+            }
+
+            if let user = app.me, !app.isOwner, !DemoMode.isOn {
+                Section("Signed in as") {
+                    HStack(spacing: 12) {
+                        Avatar(user: user, size: 44)
+                        VStack(alignment: .leading) {
+                            Text(user.fullName).font(.headline)
+                            Text(user.role.title).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    if !app.withinSchedule {
+                        Label("Doors are outside your schedule right now.", systemImage: "clock")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
                 }
             }
 
@@ -35,6 +57,7 @@ struct SettingsView: View {
                 Text("When on, each question includes your current location and the next three days of events and open reminders, sent only to your gateway.")
             }
 
+            if app.isOwner && (DemoMode.isOn ? app.viewAs == nil : true) {
             Section("Household") {
                 NavigationLink { PeopleView() } label: {
                     Label("People & Access", systemImage: "person.2.fill")
@@ -42,6 +65,7 @@ struct SettingsView: View {
                 NavigationLink { RoutinesView() } label: {
                     Label("Routines", systemImage: "sparkles")
                 }
+            }
             }
 
             Section("Privacy") {
@@ -53,7 +77,7 @@ struct SettingsView: View {
             Section {
                 Button("Lock now") { app.lock() }
                 if !DemoMode.isOn {
-                    Button("Unpair this device", role: .destructive) { confirmUnlink = true }
+                    Button(app.isOwner ? "Unpair this device" : "Sign out", role: .destructive) { confirmUnlink = true }
                 }
             }
 

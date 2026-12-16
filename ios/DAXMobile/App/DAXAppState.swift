@@ -65,6 +65,7 @@ final class DAXAppState: ObservableObject {
     var unreadCount: Int { inbox.filter { !$0.read }.count + activeAlerts.count }
 
     let permissions = PermissionsManager()
+    let watch = WatchBridge()
     private let contextProvider = ContextProvider()
     private var client: DAXAPIClient?
 
@@ -76,6 +77,8 @@ final class DAXAppState: ObservableObject {
             conversations = LocalStore.load([Conversation].self, "conversations") ?? []
             if let saved = DAXServerConfig.load() { apply(saved) }
         }
+        // Also answers the Watch when iOS wakes the app in the background for it.
+        watch.start(self)
     }
 
     private func loadDemo() {

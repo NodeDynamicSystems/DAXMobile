@@ -61,3 +61,35 @@ shot 19-pairing      -DAXScreen pairing
 
 xcrun simctl shutdown "$UDID" || true
 xcrun simctl delete "$UDID" || true
+
+# ---- Apple Watch ----
+WATCH_APP="$(dirname "$APP")/../Debug-watchsimulator/DAXWatch.app"
+if [ -d "$WATCH_APP" ]; then
+  read -r WRUNTIME WDEVTYPE < <(xcrun simctl list -j runtimes | python3 -c '
+import json, sys
+rts = [r for r in json.load(sys.stdin)["runtimes"] if r["platform"] == "watchOS" and r["isAvailable"]]
+rt = sorted(rts, key=lambda r: [int(x) for x in r["version"].split(".")])[-1]
+types = [d for d in rt["supportedDeviceTypes"] if "Ultra" not in d["name"]]
+d = types[-1]
+print(rt["identifier"], d["identifier"])
+') || true
+  if [ -n "${WRUNTIME:-}" ]; then
+    WUDID=$(xcrun simctl create DAXWatchShots "$WDEVTYPE" "$WRUNTIME")
+    xcrun simctl boot "$WUDID"
+    xcrun simctl bootstatus "$WUDID" -b > /dev/null
+    xcrun simctl install "$WUDID" "$WATCH_APP"
+    WID=com.nodedynamics.DAXMobile.watchkitapp
+    xcrun simctl launch "$WUDID" "$WID" -DAXDemo YES > /dev/null; sleep 8
+    for page in 0 1 2 3 4; do
+      xcrun simctl terminate "$WUDID" "$WID" > /dev/null 2>&1 || true
+      xcrun simctl launch "$WUDID" "$WID" -DAXDemo YES -DAXPage $page > /dev/null
+      sleep 4
+      xcrun simctl io "$WUDID" screenshot --type=png "$OUT/watch-$page.png" > /dev/null
+      echo "captured watch-$page"
+    done
+    xcrun simctl shutdown "$WUDID" || true
+    xcrun simctl delete "$WUDID" || true
+  fi
+else
+  echo "No watch app at $WATCH_APP"
+fi

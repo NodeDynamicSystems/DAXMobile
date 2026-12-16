@@ -32,17 +32,18 @@ struct InboxResponse: Decodable {
 struct InboxView: View {
     @EnvironmentObject var app: DAXAppState
     @State private var segment = DemoMode.screen == "lists" || DemoMode.screen == "list" ? 1 : DemoMode.screen == "alerts" ? 2 : 0
+    @State private var showAcknowledged = false
+
+    private var unreadMessages: [InboxItem] { app.inbox.filter { !$0.read }.sorted { $0.createdAt > $1.createdAt } }
+    private var readMessages: [InboxItem] { app.inbox.filter { $0.read }.sorted { $0.createdAt > $1.createdAt } }
+    private var listSuggestions: Int { app.lists.reduce(0) { $0 + $1.suggestions.count } }
+    private var acknowledgedAlerts: [DAXAlert] { app.alerts.filter(\.acknowledged).sorted { $0.createdAt > $1.createdAt } }
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Show", selection: $segment) {
-                Text("Messages").tag(0)
-                if app.can("app.lists") { Text("Lists").tag(1) }
-                if app.can("app.systems") { Text("Alerts").tag(2) }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal)
-            .padding(.bottom, 6)
+            BadgedSegments(selection: $segment, segments: segments)
+                .padding(.horizontal)
+                .padding(.bottom, 8)
 
             switch segment {
             case 0: messages
@@ -52,10 +53,28 @@ struct InboxView: View {
         }
         .background(DAXTheme.background.ignoresSafeArea())
         .navigationTitle("Inbox")
+        .toolbar {
+            if segment == 0 && !unreadMessages.isEmpty {
+                Button("Mark all read") { Task { await app.markAllRead() } }
+            }
+        }
         .navigationDestination(for: InboxItem.self) { InboxDetailView(item: $0) }
         .navigationDestination(for: ListRoute.self) { ListDetailView(listID: $0.id) }
         .refreshable { await app.refresh() }
     }
+
+    private var segments: [BadgedSegments.Segment] {
+        var result = [BadgedSegments.Segment(tag: 0, title: "Messages", count: unreadMessages.count, color: DAXTheme.accent)]
+        if app.can("app.lists") {
+            result.append(.init(tag: 1, title: "Lists", count: listSuggestions, color: DAXTheme.accent))
+        }
+        if app.can("app.systems") {
+            result.append(.init(tag: 2, title: "Alerts", count: app.activeAlerts.count, color: .red))
+        }
+        return result
+    }
+
+    // MARK: Messages
 
     private var messages: some View {
         List {
@@ -64,39 +83,130 @@ struct InboxView: View {
                                        description: Text("Briefings, messages and anything DAX sends you appear here."))
                     .listRowBackground(Color.clear)
             }
-            ForEach(app.inbox.sorted { $0.createdAt > $1.createdAt }) { item in
-                NavigationLink(value: item) { InboxRow(item: item, revealed: app.revealedSensitive.contains(item.id)) }
-                    .swipeActions(edge: .trailing) {
-                        Button("Delete", role: .destructive) { Task { await app.deleteInbox(item) } }
-                    }
-                    .swipeActions(edge: .leading) {
-                        Button(item.read ? "Unread" : "Read") { Task { await app.setRead(item, !item.read) } }
-                            .tint(DAXTheme.accent)
-                    }
+            if !unreadMessages.isEmpty {
+                Section("Unread · \(unreadMessages.count)") {
+                    ForEach(unreadMessages) { messageRow($0) }
+                }
+            }
+            if !readMessages.isEmpty {
+                Section(unreadMessages.isEmpty ? "All read" : "Read") {
+                    ForEach(readMessages) { messageRow($0) }
+                }
             }
         }
         .scrollContentBackground(.hidden)
     }
 
+    private func messageRow(_ item: InboxItem) -> some View {
+        NavigationLink(value: item) { InboxRow(item: item, revealed: app.revealedSensitive.contains(item.id)) }
+            .listRowBackground(item.read ? DAXTheme.card : DAXTheme.accent.opacity(0.14))
+            .swipeActions(edge: .trailing) {
+                Button("Delete", role: .destructive) { Task { await app.deleteInbox(item) } }
+            }
+            .swipeActions(edge: .leading) {
+                Button(item.read ? "Unread" : "Read", systemImage: item.read ? "envelope.badge" : "envelope.open") {
+                    Task { await app.setRead(item, !item.read) }
+                }
+                .tint(DAXTheme.accent)
+            }
+            .contextMenu {
+                Button(item.read ? "Mark as unread" : "Mark as read", systemImage: item.read ? "envelope.badge" : "envelope.open") {
+                    Task { await app.setRead(item, !item.read) }
+                }
+                Button("Delete", systemImage: "trash", role: .destructive) { Task { await app.deleteInbox(item) } }
+            }
+    }
+
+    // MARK: Alerts
+
     private var alertsList: some View {
         List {
-            if app.alerts.isEmpty {
-                ContentUnavailableView("All clear", systemImage: "checkmark.shield",
-                                       description: Text("No alerts from Uptime Kuma or the gateway."))
+            Picker("Alerts", selection: $showAcknowledged) {
+                Text("Active · \(app.activeAlerts.count)").tag(false)
+                Text("Acknowledged · \(acknowledgedAlerts.count)").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .listRowBackground(Color.clear)
+
+            let shown = showAcknowledged ? acknowledgedAlerts : app.activeAlerts.sorted { $0.createdAt > $1.createdAt }
+            if shown.isEmpty {
+                ContentUnavailableView(showAcknowledged ? "Nothing acknowledged" : "All clear",
+                                       systemImage: showAcknowledged ? "tray" : "checkmark.shield",
+                                       description: Text(showAcknowledged
+                                                         ? "Alerts you acknowledge move here, so you can review or reopen them."
+                                                         : "No open alerts from Uptime Kuma or the gateway."))
                     .listRowBackground(Color.clear)
             }
-            ForEach(app.alerts.sorted { $0.createdAt > $1.createdAt }) { alert in
+            ForEach(shown) { alert in
                 AlertRow(alert: alert)
                     .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
                     .listRowBackground(Color.clear)
                     .swipeActions {
-                        if !alert.acknowledged {
-                            Button("Acknowledge") { Task { await app.acknowledge(alert) } }.tint(.green)
+                        if alert.acknowledged {
+                            Button("Reopen", systemImage: "arrow.uturn.backward") { Task { await app.setAcknowledged(alert, false) } }
+                                .tint(.orange)
+                        } else {
+                            Button("Acknowledge", systemImage: "checkmark") { Task { await app.setAcknowledged(alert, true) } }
+                                .tint(.green)
+                        }
+                    }
+                    .contextMenu {
+                        if alert.acknowledged {
+                            Button("Mark as unacknowledged", systemImage: "arrow.uturn.backward") { Task { await app.setAcknowledged(alert, false) } }
+                        } else {
+                            Button("Acknowledge", systemImage: "checkmark") { Task { await app.setAcknowledged(alert, true) } }
                         }
                     }
             }
         }
         .scrollContentBackground(.hidden)
+    }
+}
+
+/// Segmented control that shows a count on each segment, so you can see where the new things are.
+struct BadgedSegments: View {
+    struct Segment: Identifiable {
+        let tag: Int
+        let title: String
+        let count: Int
+        let color: Color
+        var id: Int { tag }
+    }
+
+    @Binding var selection: Int
+    let segments: [Segment]
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(segments) { segment in
+                let selected = segment.tag == selection
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) { selection = segment.tag }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(segment.title).font(.subheadline.weight(selected ? .semibold : .regular))
+                        if segment.count > 0 {
+                            Text("\(segment.count)")
+                                .font(.caption2.bold())
+                                .monospacedDigit()
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(segment.color, in: Capsule())
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(selected ? Color.white.opacity(0.16) : Color.clear, in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(segment.count > 0 ? "\(segment.title), \(segment.count) new" : segment.title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .background(DAXTheme.card, in: Capsule())
     }
 }
 
@@ -112,15 +222,19 @@ struct InboxRow: View {
                     .foregroundStyle(item.sensitive ? .orange : DAXTheme.accent)
                     .frame(width: 30)
                 if !item.read {
-                    Circle().fill(DAXTheme.accent).frame(width: 8, height: 8).offset(x: 4, y: -2)
+                    Circle().fill(DAXTheme.accent).frame(width: 10, height: 10)
+                        .overlay(Circle().stroke(DAXTheme.background, lineWidth: 2))
+                        .offset(x: 5, y: -3)
                 }
             }
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
-                    Text(item.title).font(.subheadline.weight(item.read ? .regular : .semibold)).lineLimit(1)
+                    Text(item.title).font(.subheadline.weight(item.read ? .regular : .bold)).lineLimit(1)
+                        .foregroundStyle(item.read ? .secondary : .primary)
                     Spacer()
                     Text(item.createdAt.formatted(.relative(presentation: .named)))
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(.caption2.weight(item.read ? .regular : .semibold))
+                        .foregroundStyle(item.read ? Color.secondary : DAXTheme.accent)
                 }
                 if item.sensitive && !revealed {
                     Label("Sensitive. Face ID to view", systemImage: "lock.fill")

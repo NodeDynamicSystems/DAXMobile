@@ -48,6 +48,7 @@ shot 06-ask-dax      -DAXTab 2
 shot 07-history      -DAXScreen history
 shot 08-voice        -DAXScreen voice
 shot 09-inbox        -DAXTab 3
+shot 09b-alerts      -DAXTab 3 -DAXScreen alerts
 shot 10-briefing     -DAXScreen briefing
 shot 11-links        -DAXTab 4
 shot 12-servers      -DAXTab 4 -DAXScreen servers

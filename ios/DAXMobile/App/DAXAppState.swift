@@ -88,7 +88,9 @@ final class DAXAppState: ObservableObject {
     // Navigation
     @Published var selectedTab = 0
 
-    var unreadCount: Int { inbox.filter { !$0.read }.count + activeAlerts.count }
+    var unreadCount: Int {
+        inbox.filter { !$0.read }.count + activeAlerts.count + lists.reduce(0) { $0 + $1.suggestions.count }
+    }
 
     let permissions = PermissionsManager()
     let watch = WatchBridge()
@@ -297,19 +299,19 @@ final class DAXAppState: ObservableObject {
         return (rank(a.status), a.name.lowercased()) < (rank(b.status), b.name.lowercased())
     }
 
-    func acknowledge(_ alert: DAXAlert) async {
-        if DemoMode.isOn {
-            alerts = alerts.map {
-                $0.id == alert.id
-                    ? DAXAlert(id: $0.id, severity: $0.severity, title: $0.title, message: $0.message,
-                               source: $0.source, createdAt: $0.createdAt, acknowledged: true)
-                    : $0
-            }
-            return
+    func acknowledge(_ alert: DAXAlert) async { await setAcknowledged(alert, true) }
+
+    /// Acknowledge, or reopen an alert you acknowledged earlier.
+    func setAcknowledged(_ alert: DAXAlert, _ acknowledged: Bool) async {
+        alerts = alerts.map {
+            $0.id == alert.id
+                ? DAXAlert(id: $0.id, severity: $0.severity, title: $0.title, message: $0.message,
+                           source: $0.source, createdAt: $0.createdAt, acknowledged: acknowledged)
+                : $0
         }
-        guard let client else { return }
+        guard !DemoMode.isOn, let client else { return }
         do {
-            try await client.acknowledge(alertID: alert.id)
+            try await client.setAcknowledged(alertID: alert.id, acknowledged)
             alerts = try await client.alerts().alerts.sorted { $0.createdAt > $1.createdAt }
         } catch {
             connectionError = error.localizedDescription
@@ -740,6 +742,10 @@ final class DAXAppState: ObservableObject {
         inbox[index].read = read
         if DemoMode.isOn { LocalStore.save(inbox, "inbox"); return }
         try? await client?.setInboxRead(id: item.id, read: read)
+    }
+
+    func markAllRead() async {
+        for item in inbox where !item.read { await setRead(item, true) }
     }
 
     func deleteInbox(_ item: InboxItem) async {

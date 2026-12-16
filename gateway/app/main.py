@@ -345,6 +345,15 @@ async def list_alerts() -> dict:
     return {"alerts": alerts.list()}
 
 
+@app.post("/api/alerts/{alert_id}/unack", dependencies=[Depends(require_token)])
+async def unack_alert(alert_id: str) -> dict:
+    """Reopen an alert that was acknowledged earlier."""
+    need("app.systems")
+    if not alerts.unacknowledge(alert_id):
+        raise HTTPException(status_code=404, detail="no such alert")
+    return {"ok": True}
+
+
 @app.post("/api/alerts/{alert_id}/ack", dependencies=[Depends(require_token)])
 async def ack_alert(alert_id: str) -> dict:
     need("app.systems")

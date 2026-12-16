@@ -50,6 +50,10 @@ final class DAXAPIClient {
     func monitors() async throws -> MonitorsResponse { try await get("/api/monitors") }
     func alerts() async throws -> AlertsResponse { try await get("/api/alerts") }
 
+    func setAcknowledged(alertID: String, _ acknowledged: Bool) async throws {
+        let _: EmptyResponse = try await send("POST", "/api/alerts/\(alertID)/\(acknowledged ? "ack" : "unack")", body: Optional<String>.none)
+    }
+
     func acknowledge(alertID: String) async throws {
         let _: EmptyResponse = try await send("POST", "/api/alerts/\(alertID)/ack", body: Optional<String>.none)
     }

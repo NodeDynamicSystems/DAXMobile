@@ -53,6 +53,11 @@ class AlertStore:
         self._db.commit()
         return cur.rowcount > 0
 
+    def unacknowledge(self, alert_id: str) -> bool:
+        cur = self._db.execute("UPDATE alerts SET acknowledged = 0 WHERE id = ?", (alert_id,))
+        self._db.commit()
+        return cur.rowcount > 0
+
     def resolve(self, dedupe_key: str) -> None:
         """Auto-acknowledge open alerts for something that has recovered."""
         self._db.execute("UPDATE alerts SET acknowledged = 1 WHERE dedupe_key = ? AND acknowledged = 0", (dedupe_key,))

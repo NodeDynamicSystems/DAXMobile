@@ -57,6 +57,17 @@ struct SettingsView: View {
                 Text("When on, each question includes your current location and the next three days of events and open reminders, sent only to your gateway.")
             }
 
+            Section {
+                HomePresenceRows(presence: app.homePresence)
+                NavigationLink { ActivityView() } label: {
+                    Label(app.isOwner && app.viewAs == nil ? "Activity" : "My activity", systemImage: "clock.arrow.circlepath")
+                }
+            } header: {
+                Text("Home & activity")
+            } footer: {
+                Text("Uses one area about 150 m around home. Your phone only reports arriving and leaving, never where you are. Needs location set to Always.")
+            }
+
             if app.isOwner && (DemoMode.isOn ? app.viewAs == nil : true) {
             Section("Household") {
                 NavigationLink { PeopleView() } label: {
@@ -100,5 +111,19 @@ struct SettingsView: View {
         let version = info?["CFBundleShortVersionString"] as? String ?? "?"
         let build = info?["CFBundleVersion"] as? String ?? "?"
         return "\(version) (\(build))"
+    }
+}
+
+private struct HomePresenceRows: View {
+    @ObservedObject var presence: HomePresence
+
+    var body: some View {
+        Toggle("Tell DAX when I'm home", isOn: Binding(get: { presence.enabled }, set: { presence.setEnabled($0) }))
+        if presence.enabled {
+            Button("Set home to where I am now") { presence.setHomeHere() }
+        }
+        if let error = presence.lastError {
+            Text(error).font(.footnote).foregroundStyle(.orange)
+        }
     }
 }

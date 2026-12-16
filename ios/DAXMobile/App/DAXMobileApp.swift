@@ -55,6 +55,8 @@ struct RootView: View {
                 NavigationStack { InviteView(user: user) }
             } else if DemoMode.screen == "routines" {
                 NavigationStack { RoutinesView() }
+            } else if DemoMode.screen == "activity" {
+                NavigationStack { ActivityView() }
             } else if DemoMode.screen == "history" {
                 NavigationStack { ConversationHistoryView() }
             } else if DemoMode.screen == "voice" {

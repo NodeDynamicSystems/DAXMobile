@@ -67,6 +67,8 @@ struct HomeView: View {
                     .buttonStyle(.plain)
                 }
 
+                if app.canSeePresence, !app.presence.isEmpty { WhosHomeCard() }
+
                 if app.canUseHouse, let home = app.visibleHome, !home.entities.isEmpty { HouseSummaryCard(home: home) }
 
                 if let user = app.me, !app.isOwner, !DemoMode.isOn {

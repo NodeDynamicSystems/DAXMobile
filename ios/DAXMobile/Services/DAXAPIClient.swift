@@ -107,6 +107,19 @@ final class DAXAPIClient {
     func deleteList(id: String) async throws {
         let _: EmptyResponse = try await send("DELETE", "/api/lists/\(id)", body: Optional<String>.none)
     }
+    func directory() async throws -> DirectoryResponse { try await get("/api/people/directory") }
+    func activity() async throws -> ActivityResponse { try await get("/api/activity") }
+    func presence() async throws -> PresenceResponse { try await get("/api/presence") }
+
+    func reportPresence(home: Bool) async throws {
+        struct Body: Encodable { let home: Bool }
+        let _: EmptyResponse = try await send("POST", "/api/presence", body: Body(home: home))
+    }
+
+    func power(node: String, kind: String, vmid: Int, action: String) async throws {
+        let _: EmptyResponse = try await send("POST", "/api/guests/\(node)/\(kind)/\(vmid)/\(action)", body: Optional<String>.none, timeout: 30)
+    }
+
     func cameras() async throws -> CamerasResponse { try await get("/api/cameras") }
     func cameraEvents() async throws -> CameraEventsResponse { try await get("/api/cameras/events") }
 

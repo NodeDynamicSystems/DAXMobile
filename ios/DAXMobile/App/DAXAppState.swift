@@ -58,9 +58,32 @@ final class DAXAppState: ObservableObject {
     @Published var isOwner = true
     @Published var withinSchedule = true
     /// Demo mode only: preview the app as another person would see it.
-    @Published var viewAs: DAXUser?
+    @Published var viewAs: DAXUser? {
+        didSet {
+            guard DemoMode.isOn, oldValue?.id != viewAs?.id else { return }
+            DemoMode.personID = viewAs?.id
+            loadPersonDemoData()
+        }
+    }
+
+    /// Each previewed person gets their own sample Inbox, lists and Ask DAX history.
+    private func loadPersonDemoData() {
+        let id = viewAs?.id ?? "owner"
+        inbox = LocalStore.load([InboxItem].self, "inbox") ?? DemoMode.inbox(for: "owner")(for: id)
+        lists = LocalStore.load([DAXList].self, "lists") ?? DemoMode.lists(for: "owner")(for: id)
+        conversations = LocalStore.load([Conversation].self, "conversations") ?? DemoMode.conversations(for: id)
+        chat = []
+        currentConversationID = nil
+        revealedSensitive = []
+    }
     /// An invite link that was opened (daxmobile://join?server=…&code=…), waiting to be used.
     @Published var pendingJoin: JoinLink?
+
+    // Activity, presence, sharing
+    @Published var activity: [ActivityEvent] = []
+    @Published var presence: [PresencePerson] = []
+    @Published var directory: [DirectoryPerson] = []
+    let homePresence = HomePresence()
 
     struct JoinLink: Equatable { let server: String; let code: String }
 
@@ -99,6 +122,7 @@ final class DAXAppState: ObservableObject {
 
     init() {
         places.activeLists = { [weak self] in self?.lists ?? [] }
+        homePresence.report = { [weak self] home in self?.reportPresence(home: home) }
         if DemoMode.isOn {
             loadDemo()
         } else {
@@ -119,24 +143,29 @@ final class DAXAppState: ObservableObject {
         guests = DemoMode.guests
         monitors = DemoMode.monitors
         alerts = DemoMode.alerts
-        conversations = LocalStore.load([Conversation].self, "conversations") ?? DemoMode.conversations
+        conversations = LocalStore.load([Conversation].self, "conversations") ?? DemoMode.conversations(for: "owner")
         chat = []
         if DemoMode.isScreenshotRun, let first = conversations.first {
             chat = first.messages
             currentConversationID = first.id
         }
         home = DemoMode.home
-        inbox = LocalStore.load([InboxItem].self, "inbox") ?? DemoMode.inbox
+        inbox = LocalStore.load([InboxItem].self, "inbox") ?? DemoMode.inbox(for: "owner")
         links = LocalStore.load([QuickLink].self, "links") ?? DemoMode.links
         cameras = DemoMode.cameras
         cameraEvents = DemoMode.cameraEvents
-        lists = LocalStore.load([DAXList].self, "lists") ?? DemoMode.lists
+        lists = LocalStore.load([DAXList].self, "lists") ?? DemoMode.lists(for: "owner")
         people = LocalStore.load([DAXUser].self, "people-v2") ?? DemoMode.people
         routines = LocalStore.load([Routine].self, "routines") ?? DemoMode.routines
         ops = DemoMode.ops
+        presence = DemoMode.presence
+        activity = DemoMode.activity
         if DemoMode.isScreenshotRun {
             selectedTab = DemoMode.tab
-            if let id = UserDefaults.standard.string(forKey: "DAXViewAs") { viewAs = people.first { $0.id == id } }
+            if let id = UserDefaults.standard.string(forKey: "DAXViewAs") {
+                viewAs = people.first { $0.id == id }
+                if let first = conversations.first, DemoMode.screen == nil { chat = first.messages; currentConversationID = first.id }
+            }
         }
         lastRefresh = Date()
     }
@@ -288,6 +317,8 @@ final class DAXAppState: ObservableObject {
         }
 
         if isOwner, let remote = try? await client.users().users { people = remote }
+        if can("app.lists"), let remote = try? await client.directory().people { directory = remote }
+        if canSeePresence, let remote = try? await client.presence().people { presence = remote }
 
         connectionError = errors.first
         if errors.count < 5 { lastRefresh = Date() }
@@ -409,7 +440,7 @@ final class DAXAppState: ObservableObject {
             isSending = true
             try? await Task.sleep(nanoseconds: 700_000_000)
             isSending = false
-            var reply = DemoMode.reply(to: trimmed)
+            var reply = DemoMode.reply(to: trimmed, person: viewAs?.id ?? "owner")
             let lower = trimmed.lowercased()
             if let addRange = lower.range(of: "add "), lower.distance(from: lower.startIndex, to: addRange.lowerBound) <= 7,
                let toRange = lower.range(of: " to ", options: .backwards), toRange.lowerBound > addRange.upperBound {
@@ -491,8 +522,80 @@ final class DAXAppState: ObservableObject {
         saveListsLocally()
     }
 
+    // MARK: Sharing lists
+
+    /// The person using the app right now (or being previewed).
+    var currentPersonID: String { viewAs?.id ?? me?.id ?? "owner" }
+
+    func ownsList(_ list: DAXList) -> Bool { (list.ownerId ?? currentPersonID) == currentPersonID }
+
+    var shareablePeople: [DirectoryPerson] {
+        let everyone = DemoMode.isOn || directory.isEmpty
+            ? people.map { DirectoryPerson(id: $0.id, firstName: $0.firstName, lastName: $0.lastName) }
+            : directory
+        return everyone.filter { $0.id != currentPersonID }
+    }
+
+    func personName(_ id: String?) -> String {
+        guard let id else { return "someone" }
+        let name = directory.first { $0.id == id }?.firstName ?? people.first { $0.id == id }?.firstName
+        guard let name, !name.isEmpty, name != "You" else { return id == "owner" ? "the owner" : "someone" }
+        return name
+    }
+
+    func setShared(_ shared: Bool, with personID: String, list: DAXList) {
+        mutateList(list.id) { list in
+            var set = Set(list.sharedWith ?? [])
+            if shared { set.insert(personID) } else { set.remove(personID) }
+            list.sharedWith = set.sorted()
+        }
+    }
+
+    // MARK: Activity & presence
+
+    var canSeePresence: Bool { can("app.presence") }
+
+    func loadActivity() async {
+        if DemoMode.isOn {
+            let id = viewAs?.id
+            activity = DemoMode.activity.filter { id == nil || $0.userId == id }
+            return
+        }
+        if let client, let events = try? await client.activity().events { activity = events }
+    }
+
+    func reportPresence(home: Bool) {
+        guard !DemoMode.isOn, let client else { return }
+        Task { try? await client.reportPresence(home: home) }
+    }
+
+    /// Start, shut down, reboot or force-stop a VM or container, after Face ID.
+    func power(_ guest: ProxmoxGuest, action: String) async -> String {
+        let verb = ["start": "Starting", "shutdown": "Shutting down", "reboot": "Rebooting", "stop": "Stopping"][action] ?? action
+        guard case .success = await BiometricAuth.authenticate(reason: "\(verb) \(guest.name)") else {
+            return "Not confirmed, nothing was changed."
+        }
+        if DemoMode.isOn {
+            if let i = guests.firstIndex(where: { $0.id == guest.id }) {
+                guests[i].status = (action == "start" || action == "reboot") ? "running" : "stopped"
+            }
+            return "\(verb) \(guest.name). (Demo: nothing was sent.)"
+        }
+        guard let client else { return "Not connected." }
+        do {
+            try await client.power(node: guest.node, kind: guest.type, vmid: guest.vmid, action: action)
+            Task { try? await Task.sleep(for: .seconds(4)); await refresh() }
+            return "\(verb) \(guest.name). It can take a minute."
+        } catch DAXAPIError.forbidden {
+            return "You don't have permission to do that."
+        } catch {
+            return "Proxmox didn't accept that: \(error.localizedDescription)"
+        }
+    }
+
     func createList(_ title: String, place: PlaceKind?) {
-        let list = DAXList(title: title, place: place)
+        var list = DAXList(title: title, place: place)
+        list.ownerId = currentPersonID
         lists.insert(list, at: 0)
         mutateList(list.id) { _ in }
     }
@@ -571,6 +674,7 @@ final class DAXAppState: ObservableObject {
             AccessResource(id: "app.askdax", name: "Ask DAX", group: "App", icon: "bubble.left.and.text.bubble.right.fill"),
             AccessResource(id: "app.inbox", name: "Inbox", group: "App", icon: "tray.fill"),
             AccessResource(id: "app.systems", name: "Systems and servers", group: "App", icon: "server.rack"),
+            AccessResource(id: "app.presence", name: "Who's home", group: "App", icon: "house.and.flag.fill"),
         ]
         list += cameras.map { AccessResource(id: "camera.\($0.name)", name: $0.displayName, group: "Cameras", icon: "video") }
         if let entities = home?.entities {

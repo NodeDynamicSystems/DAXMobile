@@ -60,6 +60,10 @@ shot 17-routines     -DAXScreen routines
 shot 17b-invite      -DAXScreen invite
 shot 17c-as-alex     -DAXTab 0 -DAXViewAs alex
 shot 17d-as-sam      -DAXTab 0 -DAXViewAs sam
+shot 17e-alex-inbox  -DAXTab 3 -DAXViewAs alex
+shot 17f-alex-list   -DAXScreen list -DAXViewAs alex
+shot 17g-sam-inbox   -DAXTab 3 -DAXViewAs sam
+shot 20-activity     -DAXScreen activity
 shot 18-permissions  -DAXScreen permissions
 shot 19-pairing      -DAXScreen pairing
 

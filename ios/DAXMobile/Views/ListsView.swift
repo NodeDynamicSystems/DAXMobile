@@ -65,7 +65,10 @@ struct DAXList: Codable, Identifiable, Hashable {
     var place: PlaceKind? = nil
     var items: [ListItem] = []
     var updatedAt = Date()
+    var ownerId: String? = nil          // who the list belongs to (nil: this phone's person)
+    var sharedWith: [String]? = nil     // people who can also see and edit it
 
+    var isShared: Bool { !(sharedWith ?? []).isEmpty }
     var remaining: [ListItem] { items.filter { !$0.done && !$0.suggested } }
     var suggestions: [ListItem] { items.filter { $0.suggested } }
     var completed: [ListItem] { items.filter { $0.done && !$0.suggested } }
@@ -140,6 +143,10 @@ struct ListCard: View {
                     if list.createdBy == "DAX" {
                         Image(systemName: "sparkles").font(.caption).foregroundStyle(DAXTheme.accent)
                             .accessibilityLabel("Made by DAX")
+                    }
+                    if list.isShared {
+                        Image(systemName: "person.2.fill").font(.caption).foregroundStyle(.secondary)
+                            .accessibilityLabel("Shared")
                     }
                     Spacer()
                     Text("\(list.remaining.count)").font(.headline).monospacedDigit()
@@ -255,8 +262,32 @@ struct ListDetailView: View {
                          : "DAX can see and update this list too.")
                 }
 
-                Section {
-                    Button("Delete list", role: .destructive) { confirmDelete = true }
+                if app.ownsList(list) {
+                    Section {
+                        ForEach(app.shareablePeople) { person in
+                            Toggle(isOn: Binding(
+                                get: { (list.sharedWith ?? []).contains(person.id) },
+                                set: { app.setShared($0, with: person.id, list: list) })) {
+                                Text(person.name)
+                            }
+                        }
+                        if app.shareablePeople.isEmpty {
+                            Text("Add people in Settings › People & Access to share lists.").foregroundStyle(.secondary)
+                        }
+                    } header: {
+                        Text("Shared with")
+                    } footer: {
+                        Text("People you share with can see and edit this list. Nobody else can, and DAX only uses it when one of you asks.")
+                    }
+
+                    Section {
+                        Button("Delete list", role: .destructive) { confirmDelete = true }
+                    }
+                } else {
+                    Section {
+                        Label("Shared with you by \(app.personName(list.ownerId))", systemImage: "person.2.fill")
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             .scrollContentBackground(.hidden)

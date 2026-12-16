@@ -173,7 +173,11 @@ struct SystemsView: View {
                 NodeCard(node: node).padding(12)
                 ForEach(app.guests.filter { $0.node == node.name }) { guest in
                     Divider()
-                    GuestRow(guest: guest).padding(.horizontal, 12).padding(.vertical, 8)
+                    HStack {
+                        GuestRow(guest: guest)
+                        if app.isOwner || app.actingUser?.role == .admin { GuestPowerMenu(guest: guest) }
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 8)
                 }
             }
             .background(DAXTheme.card, in: RoundedRectangle(cornerRadius: 16))

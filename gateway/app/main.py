@@ -668,8 +668,8 @@ GUEST_ACTIONS = {"start": "start", "shutdown": "shutdown", "reboot": "reboot", "
 @app.post("/api/guests/{node}/{kind}/{vmid}/{action}", dependencies=[Depends(require_token)])
 async def guest_power(node: str, kind: str, vmid: int, action: str) -> dict:
     """Start, shut down, reboot or force-stop a VM or container. The app asks for Face ID first."""
-    need("app.systems")
-    need(f"node.{node}")
+    if me().get("role") not in ("owner", "admin"):
+        raise HTTPException(status_code=403, detail="Only the owner or an admin can do this.")
     if kind not in ("qemu", "lxc") or action not in GUEST_ACTIONS or not _SAFE_NAME.match(node):
         raise HTTPException(status_code=400, detail="unsupported action")
     try:

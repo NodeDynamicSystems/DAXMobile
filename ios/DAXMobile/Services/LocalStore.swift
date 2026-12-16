@@ -11,7 +11,7 @@ enum LocalStore {
     }
 
     private static func url(_ name: String) -> URL {
-        folder.appendingPathComponent((DemoMode.isOn ? "demo-" : "") + name + ".json")
+        folder.appendingPathComponent((DemoMode.isOn ? "demo-" + (DemoMode.personID.map { "\($0)-" } ?? "") : "") + name + ".json")
     }
 
     private static let encoder: JSONEncoder = {

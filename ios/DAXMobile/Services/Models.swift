@@ -45,7 +45,7 @@ struct ProxmoxGuest: Decodable, Identifiable, Hashable {
     let name: String
     let type: String         // "qemu" or "lxc"
     let node: String
-    let status: String       // "running", "stopped", ...
+    var status: String       // "running", "stopped", ...
     let cpu: Double
     let mem: Double
     let maxmem: Double

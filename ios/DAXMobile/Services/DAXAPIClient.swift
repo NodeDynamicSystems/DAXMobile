@@ -29,6 +29,7 @@ final class DAXAPIClient {
     private let encoder: JSONEncoder = {
         let e = JSONEncoder()
         e.keyEncodingStrategy = .convertToSnakeCase
+        e.dateEncodingStrategy = .secondsSince1970
         return e
     }()
 
@@ -53,6 +54,41 @@ final class DAXAPIClient {
 
     func home() async throws -> HomeResponse { try await get("/api/home") }
 
+    func inbox() async throws -> InboxResponse { try await get("/api/inbox") }
+    func ops() async throws -> OpsResponse { try await get("/api/ops") }
+    func lists() async throws -> ListsResponse { try await get("/api/lists") }
+
+    func saveList(_ list: DAXList) async throws {
+        let _: EmptyResponse = try await send("PUT", "/api/lists/\(list.id)", body: list)
+    }
+
+    func deleteList(id: String) async throws {
+        let _: EmptyResponse = try await send("DELETE", "/api/lists/\(id)", body: Optional<String>.none)
+    }
+    func cameras() async throws -> CamerasResponse { try await get("/api/cameras") }
+    func cameraEvents() async throws -> CameraEventsResponse { try await get("/api/cameras/events") }
+
+    /// Raw bytes, e.g. a camera snapshot.
+    func data(_ pathAndQuery: String) async throws -> Data {
+        guard let url = URL(string: config.baseURL.absoluteString + pathAndQuery) else { throw DAXAPIError.invalidAddress }
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw DAXAPIError.invalidResponse
+        }
+        return data
+    }
+    func links() async throws -> LinksResponse { try await get("/api/links") }
+
+    func setInboxRead(id: String, read: Bool) async throws {
+        let _: EmptyResponse = try await send("POST", "/api/inbox/\(id)/\(read ? "read" : "unread")", body: Optional<String>.none)
+    }
+
+    func deleteInbox(id: String) async throws {
+        let _: EmptyResponse = try await send("DELETE", "/api/inbox/\(id)", body: Optional<String>.none)
+    }
+
     func homeAction(entityId: String, action: String, value: Double? = nil) async throws -> HomeActionResponse {
         try await send("POST", "/api/home/action", body: HomeActionRequest(entityId: entityId, action: action, value: value))
     }
@@ -72,7 +108,7 @@ final class DAXAPIClient {
     }
 
     func chat(messages: [ChatMessage], context: DeviceContext) async throws -> ChatResponse {
-        try await send("POST", "/api/chat", body: ChatRequest(messages: messages, context: context), timeout: 170)
+        try await send("POST", "/api/chat", body: ChatRequest(messages: messages.map { APIMessage(role: $0.role, content: $0.content) }, context: context), timeout: 170)
     }
 
     // MARK: - Plumbing

@@ -30,7 +30,7 @@ shot() {
   local name="$1"; shift
   xcrun simctl terminate "$UDID" "$BUNDLE_ID" > /dev/null 2>&1 || true
   xcrun simctl launch "$UDID" "$BUNDLE_ID" -DAXDemo YES "$@" > /dev/null
-  sleep 5
+  sleep 4
   xcrun simctl io "$UDID" screenshot --type=png "$OUT/$name.png" > /dev/null
   echo "captured $name"
 }
@@ -38,16 +38,26 @@ shot() {
 # The first launch is slow (dyld cache, fonts); warm it up.
 xcrun simctl launch "$UDID" "$BUNDLE_ID" -DAXDemo YES > /dev/null; sleep 8
 
-shot 01-lock        -DAXScreen lock
-shot 02-overview    -DAXTab 0
-shot 03-house       -DAXTab 1
-shot 04-nodes       -DAXTab 2
-shot 05-services    -DAXTab 2 -DAXScreen services
-shot 06-ask-dax     -DAXTab 3
-shot 07-alerts      -DAXTab 4
-shot 08-settings    -DAXScreen settings
-shot 09-permissions -DAXScreen permissions
-shot 10-pairing     -DAXScreen pairing
+shot 01-lock         -DAXScreen lock
+shot 02-overview     -DAXTab 0
+shot 03-house        -DAXTab 1
+shot 04-cameras      -DAXTab 1 -DAXScreen cameras
+shot 05-lists        -DAXTab 3 -DAXScreen lists
+shot 05b-list        -DAXScreen list
+shot 06-ask-dax      -DAXTab 2
+shot 07-history      -DAXScreen history
+shot 08-voice        -DAXScreen voice
+shot 09-inbox        -DAXTab 3
+shot 10-briefing     -DAXScreen briefing
+shot 11-links        -DAXTab 4
+shot 12-servers      -DAXTab 4 -DAXScreen servers
+shot 13-health       -DAXTab 4 -DAXScreen health
+shot 14-settings     -DAXScreen settings
+shot 15-people       -DAXScreen people
+shot 16-person       -DAXScreen person
+shot 17-routines     -DAXScreen routines
+shot 18-permissions  -DAXScreen permissions
+shot 19-pairing      -DAXScreen pairing
 
 xcrun simctl shutdown "$UDID" || true
 xcrun simctl delete "$UDID" || true

@@ -16,7 +16,7 @@ jobs:
   # Compile check on every push and pull request. Needs no Apple secrets.
   build:
     name: Build (simulator)
-    runs-on: macos-26-intel   # arm64 Mac runners are short of capacity; Intel ones start reliably
+    runs-on: macos-26
     timeout-minutes: 40
     permissions:
       contents: write   # to publish screenshots to the ci-screenshots branch
@@ -50,11 +50,13 @@ jobs:
           grep -q "BUILD SUCCEEDED" build/xcodebuild.log
 
       - name: Capture screenshots (demo mode)
-        if: github.event_name != 'push'   # previews are for pull requests; main goes straight to TestFlight
+        if: github.event_name == 'pull_request'   # previews are for pull requests; builds for TestFlight skip them
+        timeout-minutes: 15
+        continue-on-error: true   # a slow simulator must never block a TestFlight build
         run: scripts/screenshots.sh build/DerivedData/Build/Products/Debug-iphonesimulator/DAXMobile.app build/screenshots
 
       - name: Publish screenshots to the ci-screenshots branch
-        if: github.event_name != 'push'
+        if: github.event_name == 'pull_request' && hashFiles('ios/build/screenshots/*.png') != ''
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_BRANCH: ${{ github.head_ref || github.ref_name }}
@@ -82,7 +84,7 @@ jobs:
     name: TestFlight
     needs: build
     if: vars.DAX_TEAM_ID != '' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
-    runs-on: macos-26-intel   # arm64 Mac runners are short of capacity; Intel ones start reliably
+    runs-on: macos-26-intel   # arm64 Mac runners often can't take signing jobs; Intel ones start reliably
     timeout-minutes: 45
     defaults:
       run:
@@ -109,8 +111,12 @@ jobs:
           printf '%s' "$ASC_KEY_P8" > "$RUNNER_TEMP/keys/AuthKey_${ASC_KEY_ID}.p8"
           echo "ASC_KEY_PATH=$RUNNER_TEMP/keys/AuthKey_${ASC_KEY_ID}.p8" >> "$GITHUB_ENV"
 
-      - name: Archive (cloud-managed signing)
+      - name: Archive (unsigned; signing happens at export)
         run: |
+          # Signing the archive needs an Apple Development certificate whose private key
+          # lives on the machine that created it, and CI machines are thrown away after
+          # every run. So archive unsigned and let the export step sign it with Apple's
+          # cloud-managed distribution certificate.
           set -o pipefail
           mkdir -p build
           xcodebuild archive \
@@ -124,6 +130,9 @@ jobs:
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
             DEVELOPMENT_TEAM="$DAX_TEAM_ID" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
             CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             | tee build/archive.log | grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)" || true
           grep -q "ARCHIVE SUCCEEDED" build/archive.log

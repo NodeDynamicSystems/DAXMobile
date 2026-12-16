@@ -1,43 +1,5 @@
 import SwiftUI
 
-struct AlertsView: View {
-    @EnvironmentObject var app: DAXAppState
-    @State private var showAcknowledged = false
-
-    private var visible: [DAXAlert] {
-        showAcknowledged ? app.alerts : app.activeAlerts
-    }
-
-    var body: some View {
-        List {
-            Toggle("Show acknowledged", isOn: $showAcknowledged)
-                .listRowBackground(Color.clear)
-
-            if visible.isEmpty {
-                ContentUnavailableView("All clear", systemImage: "checkmark.shield",
-                                       description: Text("No alerts from Uptime Kuma or the gateway."))
-                    .listRowBackground(Color.clear)
-            }
-
-            ForEach(visible) { alert in
-                AlertRow(alert: alert)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-                    .listRowBackground(Color.clear)
-                    .swipeActions {
-                        if !alert.acknowledged {
-                            Button("Acknowledge") { Task { await app.acknowledge(alert) } }
-                                .tint(.green)
-                        }
-                    }
-            }
-        }
-        .scrollContentBackground(.hidden)
-        .background(DAXTheme.background.ignoresSafeArea())
-        .navigationTitle("Alerts")
-        .refreshable { await app.refresh() }
-    }
-}
-
 struct AlertRow: View {
     let alert: DAXAlert
 

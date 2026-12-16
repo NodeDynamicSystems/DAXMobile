@@ -47,6 +47,27 @@ Put `dax@pve!gateway` in `PROXMOX_TOKEN_ID` and the printed secret in `PROXMOX_T
 
 **Home Assistant.** In HA, open your profile → *Security* → *Long-lived access tokens* → *Create token*. Put it in `HA_TOKEN`, and HA's address as the gateway sees it (e.g. `http://192.168.1.50:8123`) in `HA_URL`. The House tab then shows devices by area: lights, switches, fans, covers, locks, thermostats, scenes, scripts, and door/window/motion/temperature/humidity/power sensors. Unlocking a lock or opening a cover asks for Face ID. Ask DAX can control devices too, but every change it proposes waits for you to tap **Confirm**.
 
+**Frigate.** Set `FRIGATE_URL` (e.g. `http://192.168.1.60:5000`). The House → Cameras view shows snapshots and recent detections through the gateway, so Frigate itself stays off the internet.
+
+**Your existing dashboard.** Set `DASHBOARD_URL` to wherever `ups.json`, `backup-health.json` and `health.json` are served. Systems → Health then shows UPS, backups and certificates, and the morning briefing includes them.
+
+**Quick links.** Systems → Links are stored on the phone. To manage them on the server instead, put a private `links.json` in the gateway's data volume (never in this repo):
+
+```json
+[{"name": "Nextcloud", "subtitle": "Files", "url": "https://cloud.example", "symbol": "cloud.fill", "group": "Applications & Services"}]
+```
+
+**Inbox.** DAX can put things in the app's Inbox itself (the `send_to_phone` tool), and so can any script on your server:
+
+```sh
+curl -H "Authorization: Bearer $DAX_API_TOKEN" -H 'Content-Type: application/json' \
+  https://dax-gateway.<tailnet>.ts.net/api/inbox -d '{"title":"Backup finished","body":"All 8 VMs backed up."}'
+```
+
+Items with `"sensitive": true` are hidden behind Face ID in the app, and their push notification never contains the content. A morning briefing arrives daily at `BRIEFING_TIME`.
+
+**Lists.** DAX creates and keeps lists itself (groceries, projects, packing) with the `get_lists`, `create_list`, `add_list_items` and `update_list_items` tools, and you see and edit them in Inbox → Lists. Items DAX only *suspects* you need are added as suggestions for you to approve. A list can have a place (grocery stores, pharmacies, hardware stores…); the phone reminds you when you pass one and that list has items left, even while the server is offline.
+
 **Push alerts now.** Until the app has native push, install the ntfy iOS app and subscribe to the topic in `NTFY_URL`.
 
 ## 2. Build the app (no Mac needed)

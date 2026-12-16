@@ -48,6 +48,20 @@ struct PairingView: View {
                 }
                 .disabled(address.isEmpty || token.isEmpty || connecting)
             }
+
+            Section {
+                Button {
+                    app.enterDemo()
+                } label: {
+                    HStack {
+                        Spacer()
+                        Label("Explore with sample data", systemImage: "sparkles.rectangle.stack")
+                        Spacer()
+                    }
+                }
+            } footer: {
+                Text("Try every screen without a server. Nothing connects to your network; you can leave demo mode in Settings.")
+            }
         }
         .navigationTitle("Pair device")
     }

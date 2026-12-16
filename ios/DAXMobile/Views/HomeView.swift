@@ -8,6 +8,13 @@ struct HomeView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if DemoMode.isOn && !DemoMode.isScreenshotRun {
+                    Label("Demo mode: sample data, not your servers", systemImage: "sparkles")
+                        .font(.footnote)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(DAXTheme.accent.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
+                }
                 if let error = app.connectionError {
                     ConnectionBanner(message: error)
                 }
@@ -36,6 +43,27 @@ struct HomeView: View {
                 }
 
                 intelligenceCard
+
+                if let briefing = app.inbox.first(where: { $0.kind == "briefing" }) {
+                    Button { app.selectedTab = 3 } label: {
+                        HStack(alignment: .top, spacing: 12) {
+                            Image(systemName: "sun.horizon.fill").font(.title2).foregroundStyle(.orange)
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(briefing.title).font(.headline)
+                                    if !briefing.read { Circle().fill(DAXTheme.accent).frame(width: 8, height: 8) }
+                                }
+                                Text(MarkdownText.plain(briefing.body))
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding()
+                        .background(DAXTheme.card, in: RoundedRectangle(cornerRadius: 16))
+                    }
+                    .buttonStyle(.plain)
+                }
 
                 if let home = app.home { HouseSummaryCard(home: home) }
 

@@ -44,6 +44,20 @@ struct RootView: View {
                 NavigationStack { DeviceDataAccessView(permissions: app.permissions) }
             } else if DemoMode.screen == "settings" {
                 NavigationStack { SettingsView() }
+            } else if DemoMode.screen == "people" {
+                NavigationStack { PeopleView() }
+            } else if DemoMode.screen == "person" {
+                NavigationStack { PersonEditorView(user: app.people.first { $0.role == .guest } ?? app.people[0]) }
+            } else if DemoMode.screen == "list", let list = app.lists.first {
+                NavigationStack { ListDetailView(listID: list.id) }
+            } else if DemoMode.screen == "routines" {
+                NavigationStack { RoutinesView() }
+            } else if DemoMode.screen == "history" {
+                NavigationStack { ConversationHistoryView() }
+            } else if DemoMode.screen == "voice" {
+                VoiceModeView()
+            } else if DemoMode.screen == "briefing", let item = app.inbox.first {
+                NavigationStack { InboxDetailView(item: item) }
             } else if !app.isUnlocked {
                 LockView()
             } else if !app.isPaired {
@@ -59,25 +73,24 @@ struct RootView: View {
 
 struct MainTabView: View {
     @EnvironmentObject var app: DAXAppState
-    @State private var selection = DemoMode.isOn ? DemoMode.tab : 0
 
     var body: some View {
-        TabView(selection: $selection) {
+        TabView(selection: $app.selectedTab) {
             NavigationStack { HomeView() }
                 .tabItem { Label("Overview", systemImage: "square.grid.2x2.fill") }
                 .tag(0)
-            NavigationStack { HouseView() }
+            NavigationStack { HouseTabView() }
                 .tabItem { Label("House", systemImage: "house.fill") }
                 .tag(1)
-            NavigationStack { NodesView() }
-                .tabItem { Label("Nodes", systemImage: "server.rack") }
-                .tag(2)
             NavigationStack { AskDAXView() }
                 .tabItem { Label("Ask DAX", systemImage: "bubble.left.and.text.bubble.right.fill") }
+                .tag(2)
+            NavigationStack { InboxView() }
+                .tabItem { Label("Inbox", systemImage: "tray.fill") }
+                .badge(app.unreadCount)
                 .tag(3)
-            NavigationStack { AlertsView() }
-                .tabItem { Label("Alerts", systemImage: "bell.badge.fill") }
-                .badge(app.activeAlerts.count)
+            NavigationStack { SystemsView() }
+                .tabItem { Label("Systems", systemImage: "server.rack") }
                 .tag(4)
         }
         .task {

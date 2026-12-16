@@ -32,7 +32,7 @@ struct LockView: View {
         }
         .task {
             withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) { pulse = true }
-            if !DemoMode.isOn { await attempt() }
+            if !DemoMode.isScreenshotRun { await attempt() }
         }
     }
 

@@ -8,6 +8,16 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            if DemoMode.isOn {
+                Section {
+                    Button("Leave demo mode") { app.exitDemo() }
+                } header: {
+                    Text("Demo mode")
+                } footer: {
+                    Text("You're seeing sample data. Leave demo mode to pair with your DAX gateway once your server is back online.")
+                }
+            }
+
             Section("Gateway") {
                 LabeledContent("Address", value: app.config?.baseURL.absoluteString ?? "–")
                 LabeledContent("Version", value: app.gatewayHealth?.version ?? "–")
@@ -25,6 +35,15 @@ struct SettingsView: View {
                 Text("When on, each question includes your current location and the next three days of events and open reminders, sent only to your gateway.")
             }
 
+            Section("Household") {
+                NavigationLink { PeopleView() } label: {
+                    Label("People & Access", systemImage: "person.2.fill")
+                }
+                NavigationLink { RoutinesView() } label: {
+                    Label("Routines", systemImage: "sparkles")
+                }
+            }
+
             Section("Privacy") {
                 NavigationLink("Permissions & Privacy") {
                     DeviceDataAccessView(permissions: app.permissions)
@@ -33,7 +52,9 @@ struct SettingsView: View {
 
             Section {
                 Button("Lock now") { app.lock() }
-                Button("Unpair this device", role: .destructive) { confirmUnlink = true }
+                if !DemoMode.isOn {
+                    Button("Unpair this device", role: .destructive) { confirmUnlink = true }
+                }
             }
 
             Section {

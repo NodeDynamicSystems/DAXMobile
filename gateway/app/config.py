@@ -30,6 +30,12 @@ class Settings:
     ha_url: str
     ha_token: str
     ha_verify_tls: bool
+    frigate_url: str
+    frigate_verify_tls: bool
+    dashboard_url: str
+    dashboard_verify_tls: bool
+    links_file: str
+    briefing_time: str
 
     @property
     def proxmox_enabled(self) -> bool:
@@ -67,4 +73,10 @@ def load() -> Settings:
         ha_url=os.getenv("HA_URL", "").rstrip("/"),
         ha_token=os.getenv("HA_TOKEN", ""),
         ha_verify_tls=_bool("HA_VERIFY_TLS", True),
+        frigate_url=os.getenv("FRIGATE_URL", "").rstrip("/"),
+        frigate_verify_tls=_bool("FRIGATE_VERIFY_TLS", True),
+        dashboard_url=os.getenv("DASHBOARD_URL", "").rstrip("/"),
+        dashboard_verify_tls=_bool("DASHBOARD_VERIFY_TLS", True),
+        links_file=os.getenv("LINKS_FILE", "/data/links.json"),
+        briefing_time=os.getenv("BRIEFING_TIME", "07:00"),
     )

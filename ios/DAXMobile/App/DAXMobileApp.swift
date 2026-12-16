@@ -49,6 +49,8 @@ struct RootView: View {
                 NavigationStack { PeopleView() }
             } else if DemoMode.screen == "leaving", let user = app.people.first(where: { $0.deletion != nil }) {
                 NavigationStack { PersonEditorView(user: user) }
+            } else if DemoMode.screen == "devices" {
+                NavigationStack { DevicesView() }
             } else if DemoMode.screen == "connect" {
                 NavigationStack { ConnectionMethodView() }
             } else if DemoMode.screen == "person" {

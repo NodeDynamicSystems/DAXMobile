@@ -68,6 +68,7 @@ shot 21-offline      -DAXTab 0 -DAXOffline YES
 shot 22-leaving      -DAXScreen leaving
 shot 23-connect      -DAXScreen connect
 shot 24-jordan-people -DAXScreen people -DAXViewAs jordan
+shot 25-devices      -DAXScreen devices
 shot 18-permissions  -DAXScreen permissions
 shot 19-pairing      -DAXScreen pairing
 

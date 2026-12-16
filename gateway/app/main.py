@@ -41,6 +41,7 @@ frigate = FrigateClient(settings)
 list_store = ListStore(settings)
 accounts = Accounts(settings)
 current_user: contextvars.ContextVar[dict] = contextvars.ContextVar("current_user")
+current_device: contextvars.ContextVar[str] = contextvars.ContextVar("current_device", default="")
 acting_via: contextvars.ContextVar[str] = contextvars.ContextVar("acting_via", default="app")
 activity = ActivityLog(settings)
 presence = Presence(settings)
@@ -71,6 +72,7 @@ async def require_token(creds: Optional[HTTPAuthorizationCredentials] = Depends(
     if user is None:
         raise HTTPException(status_code=401, detail="invalid token")
     current_user.set(user)
+    current_device.set(accounts.device_id(creds.credentials))
     return user
 
 
@@ -664,6 +666,35 @@ async def sign_out_user(user_id: str) -> dict:
     removed = accounts.revoke_devices(user_id)
     audit("Signed out everywhere", _name(accounts.get(user_id) or {}))
     return {"devices_removed": removed}
+
+
+# ---------- Signed-in devices ----------
+
+def _device_view(d: dict, names: dict[str, str]) -> dict:
+    return d | {"person": names.get(d["user_id"], "Someone"), "this_device": d["id"] == current_device.get()}
+
+
+@app.get("/api/devices", dependencies=[Depends(require_token)])
+async def list_devices() -> dict:
+    """People managers see every signed-in phone; everyone else sees their own.
+    The owner's master token (used to pair the owner's own phone) isn't a device and isn't listed."""
+    user = me()
+    names = {u["id"]: _name(u) for u in accounts.all()}
+    devices = accounts.devices() if can_manage_people(user) else accounts.devices(user["id"])
+    return {"devices": [_device_view(d, names) for d in devices]}
+
+
+@app.delete("/api/devices/{device_id}", dependencies=[Depends(require_token)])
+async def revoke_device(device_id: str) -> dict:
+    """Sign out one phone. Anyone can sign out their own; managers can sign out others they manage."""
+    owner_id = accounts.device_owner(device_id)
+    if owner_id is None:
+        raise HTTPException(status_code=404, detail="No such device.")
+    if owner_id != me()["id"]:
+        require_people_manager(owner_id)
+    accounts.revoke_device(device_id)
+    audit("Signed out a device of", _name(accounts.get(owner_id) or {}))
+    return {"ok": True}
 
 
 # ---------- Places: DAX decides whether passing a store is worth a notification ----------

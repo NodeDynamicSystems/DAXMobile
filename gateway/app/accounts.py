@@ -126,6 +126,29 @@ class Accounts:
         self._db.commit()
         return token, user
 
+    def devices(self, user_id: str | None = None) -> list[dict]:
+        """Signed-in phones. The id is a short prefix of the token's hash, never the token."""
+        sql = "SELECT token_hash, user_id, name, created_at, last_used FROM devices"
+        rows = self._db.execute(sql + (" WHERE user_id = ?" if user_id else "") + " ORDER BY last_used DESC",
+                                (user_id,) if user_id else ())
+        return [{"id": r["token_hash"][:16], "user_id": r["user_id"], "name": r["name"],
+                 "created_at": r["created_at"], "last_used": r["last_used"]} for r in rows]
+
+    def device_owner(self, device_id: str) -> str | None:
+        if len(device_id) != 16:
+            return None
+        row = self._db.execute("SELECT user_id FROM devices WHERE substr(token_hash, 1, 16) = ?", (device_id,)).fetchone()
+        return row["user_id"] if row else None
+
+    def revoke_device(self, device_id: str) -> bool:
+        cur = self._db.execute("DELETE FROM devices WHERE substr(token_hash, 1, 16) = ?", (device_id,))
+        self._db.commit()
+        return cur.rowcount > 0
+
+    @staticmethod
+    def device_id(token: str) -> str:
+        return _hash(token)[:16]
+
     def revoke_devices(self, user_id: str) -> int:
         cur = self._db.execute("DELETE FROM devices WHERE user_id = ?", (user_id,))
         self._db.commit()

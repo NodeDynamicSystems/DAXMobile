@@ -315,6 +315,20 @@ enum DemoMode {
         return BackupStatus(enabled: true, keep: 30, count: 30, last: last, lastError: nil)
     }
 
+    static var devices: [SignedInDevice] {
+        let now = Date()
+        func d(_ id: String, _ user: String, _ person: String, _ name: String, _ added: Double, _ used: Double?) -> SignedInDevice {
+            SignedInDevice(id: id, userId: user, name: name, createdAt: now.addingTimeInterval(-added * 86_400),
+                           lastUsed: used.map { now.addingTimeInterval(-$0 * 60) }, person: person, thisDevice: false)
+        }
+        return [
+            d("a1", "alex", "Alex Morgan", "Alex's iPhone", 30, 4),
+            d("a2", "alex", "Alex Morgan", "Alex's iPad", 1, 26 * 60),
+            d("j1", "jordan", "Jordan Lee", "Jordan's iPhone", 60, 300),
+            d("s1", "sam", "Sam Rivera", "Sam's iPhone", 2, 40 * 60),
+        ]
+    }
+
     // MARK: Who's home & activity
 
     static var presence: [PresencePerson] {

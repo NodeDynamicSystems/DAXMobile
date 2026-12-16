@@ -61,6 +61,9 @@ struct SettingsView: View {
 
             Section {
                 HomePresenceRows(presence: app.homePresence)
+                NavigationLink { DevicesView() } label: {
+                    Label(app.canManagePeople ? "Signed-in devices" : "My devices", systemImage: "iphone.gen3")
+                }
                 NavigationLink { ActivityView() } label: {
                     Label(app.isOwner && app.viewAs == nil ? "Activity" : "My activity", systemImage: "clock.arrow.circlepath")
                 }

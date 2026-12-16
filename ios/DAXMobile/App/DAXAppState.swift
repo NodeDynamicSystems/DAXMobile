@@ -828,6 +828,36 @@ final class DAXAppState: ObservableObject {
         }
     }
 
+    // MARK: Signed-in devices
+
+    @Published var devices: [SignedInDevice] = []
+
+    func loadDevices() async {
+        if DemoMode.isOn {
+            let all = DemoMode.devices
+            devices = canManagePeople ? all : all.filter { $0.userId == currentPersonID }
+            return
+        }
+        if let client, let list = try? await client.devices().devices { devices = list }
+    }
+
+    func signOut(_ device: SignedInDevice) async -> String? {
+        guard case .success = await BiometricAuth.authenticate(reason: "Sign out \(device.name)") else { return "Not confirmed." }
+        if DemoMode.isOn {
+            devices.removeAll { $0.id == device.id }
+            return nil
+        }
+        guard let client else { return "Not connected." }
+        do {
+            try await client.signOutDevice(id: device.id)
+            if device.thisDevice { unlink(); return nil }
+            await loadDevices()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     // MARK: Backups
 
     @Published var backupStatus: BackupStatus?

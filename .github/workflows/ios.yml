@@ -7,6 +7,10 @@ on:
   pull_request:
     paths: ["ios/**", ".github/workflows/ios.yml"]
   workflow_dispatch:
+  # TestFlight builds expire after 90 days. A fresh build on the 1st of every month
+  # keeps the installed app from ever expiring.
+  schedule:
+    - cron: "17 9 1 * *"
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -83,7 +87,7 @@ jobs:
   testflight:
     name: TestFlight
     needs: build
-    if: vars.DAX_TEAM_ID != '' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+    if: vars.DAX_TEAM_ID != '' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
     runs-on: macos-26-intel   # arm64 Mac runners often can't take signing jobs; Intel ones start reliably
     timeout-minutes: 45
     defaults:

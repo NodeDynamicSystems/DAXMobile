@@ -21,6 +21,7 @@ from .config import Settings
 INVITE_TTL = 48 * 3600
 ROLES = ("owner", "admin", "member", "guest", "custom")
 MANAGE_PEOPLE = "people.manage"     # owner-granted: an admin who can look after people
+EMERGENCY_SIGNOUT = "owner.emergency_signout"   # owner-granted: an admin who may sign out the owner's devices
 
 
 def _hash(value: str) -> str:
@@ -109,6 +110,17 @@ class Accounts:
         self._db.execute("INSERT INTO invites (code_hash, user_id, expires_at) VALUES (?,?,?)", (_hash(code), user_id, expires))
         self._db.commit()
         return {"code": code, "expires_at": expires}
+
+    def is_master(self, token: str) -> bool:
+        return secrets.compare_digest(_hash(token), self._master_hash)
+
+    def issue_device(self, user_id: str, device_name: str) -> str:
+        """A new device key for someone (used when the owner pairs with the master key)."""
+        token = secrets.token_urlsafe(32)
+        self._db.execute("INSERT INTO devices (token_hash, user_id, name, created_at) VALUES (?,?,?,?)",
+                         (_hash(token), user_id, device_name[:80] or "iPhone", time.time()))
+        self._db.commit()
+        return token
 
     def redeem(self, code: str, device_name: str) -> tuple[str, dict] | None:
         normalized = code.strip().upper().replace("-", "").replace(" ", "")

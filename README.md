@@ -72,6 +72,15 @@ curl -H "Authorization: Bearer $DAX_API_TOKEN" -H 'Content-Type: application/jso
 
 Items with `"sensitive": true` are hidden behind Face ID in the app, and their push notification never contains the content. A morning briefing arrives daily at `BRIEFING_TIME`.
 
+### The master key (`DAX_API_TOKEN`)
+
+The master key lives in one place: the `.env` file next to `docker-compose.yml` on the server (`DAX_API_TOKEN=...`). It is never committed to Git and never kept on a phone.
+
+- **Pairing your phone:** in DAXMobile choose "I'm the owner", enter the gateway address and paste the master key. The app immediately swaps it for its own device key and forgets the master key. You get a notification whenever an owner device is paired.
+- **Seeing it:** on the server, `grep DAX_API_TOKEN .env` (or open `.env` in an editor). Keep a copy in your password manager.
+- **Lost phone:** from another signed-in device, Settings › Signed-in devices › Sign out. Or on the server: `docker compose exec gateway python -m app.admin devices`, then `... app.admin signout <id>`, or `... app.admin signout-owner` to sign out every owner device. An admin you've given "Can sign out my devices in an emergency" can also do it from their phone, and you're alerted.
+- **Key leaked?** `docker compose exec gateway python -m app.admin new-master-key`, put the new key in `.env`, then `docker compose up -d`. Devices that already have their own key keep working.
+
 ### Backups
 
 Every night at `BACKUP_TIME` the gateway writes `dax-gateway-YYYYMMDD-HHMMSS.tar.gz` to `/backups` (keeps `BACKUP_KEEP`), and raises an alert if it fails. The owner can also run one from Systems › Health. To restore: stop the container, extract a backup into the `dax-data` volume, start it again.

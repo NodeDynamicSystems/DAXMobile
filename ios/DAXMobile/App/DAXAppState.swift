@@ -59,6 +59,7 @@ final class DAXAppState: ObservableObject {
     @Published var me: DAXUser?
     @Published var isOwner = true
     @Published var managesPeople = false       // an admin the owner allowed to manage people
+    @Published var canEmergencySignout = false // an admin the owner allowed to sign out the owner's devices
 
     /// The owner using the app (in demo: not previewing someone else).
     var actingAsOwner: Bool { DemoMode.isOn ? viewAs == nil : isOwner }
@@ -275,9 +276,19 @@ final class DAXAppState: ObservableObject {
         // Who am I? Everything else depends on this person's permissions.
         do {
             let identity = try await client.me()
+            // The master key is only for pairing: swap it for this phone's own key, which can be signed out.
+            if identity.usingMasterKey == true, let config,
+               let token = try? await client.ownerDevice(name: UIDevice.current.name).token {
+                let swapped = DAXServerConfig(baseURL: config.baseURL, token: token)
+                swapped.save()
+                apply(swapped)
+                isRefreshing = false
+                return await refresh()
+            }
             me = identity.user
             isOwner = identity.isOwner
             managesPeople = identity.canManagePeople ?? identity.isOwner
+            canEmergencySignout = identity.canEmergencySignout ?? false
             withinSchedule = identity.withinSchedule
         } catch DAXAPIError.unauthorized {
             connectionError = "This phone was signed out by the owner. Pair again with a new invite."

@@ -14,7 +14,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 from . import config
-from .accounts import MANAGE_PEOPLE, OWNER_ID, Accounts, allows, is_owner, public_user, within_schedule
+from .accounts import EMERGENCY_SIGNOUT, MANAGE_PEOPLE, OWNER_ID, Accounts, allows, is_owner, public_user, within_schedule
 from .activity import ActivityLog, Presence
 from .backups import Backups
 from .errands import ERRAND_TOOLS, PLACE_NAMES, Errands, decision_prompt, make_errand_tools, parse_decision
@@ -72,7 +72,7 @@ async def require_token(creds: Optional[HTTPAuthorizationCredentials] = Depends(
     if user is None:
         raise HTTPException(status_code=401, detail="invalid token")
     current_user.set(user)
-    current_device.set(accounts.device_id(creds.credentials))
+    current_device.set("master" if accounts.is_master(creds.credentials) else accounts.device_id(creds.credentials))
     return user
 
 
@@ -577,7 +577,25 @@ async def inbox_delete(item_id: str) -> dict:
 async def get_me() -> dict:
     user = me()
     return {"user": public_user(user), "is_owner": is_owner(user), "within_schedule": within_schedule(user),
-            "can_manage_people": can_manage_people(user)}
+            "can_manage_people": can_manage_people(user), "using_master_key": current_device.get() == "master",
+            "can_emergency_signout": user.get("role") == "admin" and bool(user.get("permissions", {}).get(EMERGENCY_SIGNOUT))}
+
+
+class OwnerDeviceIn(BaseModel):
+    device_name: str = Field(default="iPhone", max_length=80)
+
+
+@app.post("/api/auth/owner-device", dependencies=[Depends(require_token)])
+async def owner_device(body: OwnerDeviceIn) -> dict:
+    """Swap the master key for a device key. The app does this straight after pairing, so the
+    master key is never kept on a phone and every owner device can be signed out on its own."""
+    if current_device.get() != "master":
+        raise HTTPException(status_code=403, detail="Use the master key for this.")
+    token = accounts.issue_device(OWNER_ID, body.device_name)
+    audit("Paired an owner device", body.device_name)
+    await alerts.push("New owner device", f"{body.device_name} was paired as the owner. If this wasn't you, "
+                      "change DAX_API_TOKEN on the server now.", "warning")
+    return {"token": token}
 
 
 class RedeemIn(BaseModel):
@@ -622,6 +640,7 @@ async def save_user(user_id: str, request: Request) -> dict:
             raise HTTPException(status_code=403, detail="Only the owner can make someone an admin.")
         perms = data.get("permissions") if isinstance(data.get("permissions"), dict) else {}
         perms[MANAGE_PEOPLE] = bool(existing.get("permissions", {}).get(MANAGE_PEOPLE))
+        perms[EMERGENCY_SIGNOUT] = bool(existing.get("permissions", {}).get(EMERGENCY_SIGNOUT))
         data["permissions"] = perms
         data["deletion"] = existing.get("deletion")
     saved = accounts.save(data)
@@ -680,7 +699,15 @@ async def list_devices() -> dict:
     The owner's master token (used to pair the owner's own phone) isn't a device and isn't listed."""
     user = me()
     names = {u["id"]: _name(u) for u in accounts.all()}
-    devices = accounts.devices() if can_manage_people(user) else accounts.devices(user["id"])
+    names[OWNER_ID] = "Owner"
+    if can_manage_people(user):
+        devices = accounts.devices()
+        if not is_owner(user) and not user.get("permissions", {}).get(EMERGENCY_SIGNOUT):
+            devices = [d for d in devices if d["user_id"] != OWNER_ID]
+    else:
+        devices = accounts.devices(user["id"])
+        if user.get("role") == "admin" and user.get("permissions", {}).get(EMERGENCY_SIGNOUT):
+            devices += accounts.devices(OWNER_ID)
     return {"devices": [_device_view(d, names) for d in devices]}
 
 
@@ -690,10 +717,18 @@ async def revoke_device(device_id: str) -> dict:
     owner_id = accounts.device_owner(device_id)
     if owner_id is None:
         raise HTTPException(status_code=404, detail="No such device.")
-    if owner_id != me()["id"]:
+    user = me()
+    emergency = (owner_id == OWNER_ID and not is_owner(user) and user.get("role") == "admin"
+                 and bool(user.get("permissions", {}).get(EMERGENCY_SIGNOUT)))
+    if owner_id != user["id"] and not emergency:
         require_people_manager(owner_id)
     accounts.revoke_device(device_id)
-    audit("Signed out a device of", _name(accounts.get(owner_id) or {}))
+    if emergency:
+        audit("Emergency: signed out an owner device", device_id)
+        await alerts.raise_alert("critical", "Owner device signed out",
+                                 f"{_name(user)} signed out one of your devices in an emergency.", "DAX gateway")
+    else:
+        audit("Signed out a device of", _name(accounts.get(owner_id) or {}))
     return {"ok": True}
 
 

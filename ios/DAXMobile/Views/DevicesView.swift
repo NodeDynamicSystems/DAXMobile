@@ -30,7 +30,7 @@ struct DevicesView: View {
                                        description: Text("Phones appear here once someone opens their invite."))
             }
             ForEach(groups, id: \.0) { person, devices in
-                Section(app.canManagePeople ? person : "Your devices") {
+                Section(app.canManagePeople || app.canEmergencySignout ? (person == "Owner" && app.actingAsOwner ? "You" : person) : "Your devices") {
                     ForEach(devices) { device in
                         HStack(spacing: 12) {
                             Image(systemName: device.name.localizedCaseInsensitiveContains("ipad") ? "ipad" : "iphone")
@@ -56,7 +56,7 @@ struct DevicesView: View {
             Section {
             } footer: {
                 Text(app.canManagePeople
-                     ? "Signing a device out takes effect immediately; it needs a new invite to come back. Only the owner can sign out admins' devices. Your own iPhone, paired with the owner token, isn't listed."
+                     ? "Signing a device out takes effect immediately; it needs a new invite to come back. Only the owner can sign out admins' devices. Lost your phone? Sign it out here from another device."
                      : "Sign out a phone you've lost or no longer use. It needs a new invite to come back.")
             }
         }
@@ -84,6 +84,7 @@ struct DevicesView: View {
 
     private func canSignOut(_ device: SignedInDevice) -> Bool {
         if device.userId == app.currentPersonID || app.actingAsOwner { return true }
+        if device.userId == "owner" { return app.canEmergencySignout }
         guard app.canManagePeople else { return false }
         let role = app.people.first { $0.id == device.userId }?.role
         return role != .admin && role != .owner

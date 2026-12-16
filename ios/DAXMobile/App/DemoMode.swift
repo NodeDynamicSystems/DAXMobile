@@ -321,7 +321,12 @@ enum DemoMode {
             SignedInDevice(id: id, userId: user, name: name, createdAt: now.addingTimeInterval(-added * 86_400),
                            lastUsed: used.map { now.addingTimeInterval(-$0 * 60) }, person: person, thisDevice: false)
         }
+        var mine = d("o1", "owner", "Owner", "Your iPhone", 90, 0)
+        mine = SignedInDevice(id: mine.id, userId: mine.userId, name: mine.name, createdAt: mine.createdAt,
+                              lastUsed: mine.lastUsed, person: mine.person, thisDevice: true)
         return [
+            mine,
+            d("o2", "owner", "Owner", "Your iPad", 20, 3 * 60),
             d("a1", "alex", "Alex Morgan", "Alex's iPhone", 30, 4),
             d("a2", "alex", "Alex Morgan", "Alex's iPad", 1, 26 * 60),
             d("j1", "jordan", "Jordan Lee", "Jordan's iPhone", 60, 300),

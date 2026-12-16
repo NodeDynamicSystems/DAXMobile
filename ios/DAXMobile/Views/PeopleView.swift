@@ -56,6 +56,7 @@ struct DAXUser: Codable, Identifiable, Hashable {
     }
 
     static let managePeople = "people.manage"
+    static let emergencySignout = "owner.emergency_signout"
 
     var fullName: String { "\(firstName) \(lastName)".trimmingCharacters(in: .whitespaces) }
     var initials: String { "\(firstName.prefix(1))\(lastName.prefix(1))".uppercased() }
@@ -260,10 +261,15 @@ struct PersonEditorView: View {
                             set: { user.permissions[DAXUser.managePeople] = $0 })) {
                             Label("Can manage people", systemImage: "person.2.badge.gearshape.fill")
                         }
+                        Toggle(isOn: Binding(
+                            get: { user.permissions[DAXUser.emergencySignout] ?? false },
+                            set: { user.permissions[DAXUser.emergencySignout] = $0 })) {
+                            Label("Can sign out my devices in an emergency", systemImage: "exclamationmark.shield.fill")
+                        }
                     }
                 } footer: {
                     Text(user.role == .admin
-                         ? "Everything except managing people. Turn on Can manage people to let them add, invite and change members and guests. Only you can change admins."
+                         ? "Everything except managing people. Turn on Can manage people to let them add, invite and change members and guests. The emergency switch lets them sign out your phone if it's lost, and you're alerted when they do. Only you can change admins."
                          : user.role.summary)
                 }
 
@@ -386,9 +392,11 @@ struct PersonEditorView: View {
 
     private func applyRole(_ role: DAXUser.Role) {
         let manages = user.permissions[DAXUser.managePeople]
+        let emergency = user.permissions[DAXUser.emergencySignout]
         user.role = role
         if role != .custom { user.permissions = app.presetPermissions(for: role) }
         if role == .admin, let manages { user.permissions[DAXUser.managePeople] = manages }
+        if role == .admin, let emergency { user.permissions[DAXUser.emergencySignout] = emergency }
         if role == .guest && user.schedule == nil { user.schedule = AccessSchedule() }
     }
 }
@@ -465,8 +473,11 @@ struct MeResponse: Decodable {
     let isOwner: Bool
     let withinSchedule: Bool
     let canManagePeople: Bool?
+    let usingMasterKey: Bool?
+    let canEmergencySignout: Bool?
     enum CodingKeys: String, CodingKey {
         case user, isOwner = "is_owner", withinSchedule = "within_schedule", canManagePeople = "can_manage_people"
+        case usingMasterKey = "using_master_key", canEmergencySignout = "can_emergency_signout"
     }
 }
 

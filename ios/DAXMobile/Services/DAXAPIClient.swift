@@ -129,6 +129,12 @@ final class DAXAPIClient {
         return try await send("POST", "/api/places/nearby", body: Body(place: place, name: name, speed: speed), timeout: 60)
     }
 
+    struct TokenResponse: Decodable { let token: String }
+    func ownerDevice(name: String) async throws -> TokenResponse {
+        struct Body: Encodable { let deviceName: String }
+        return try await send("POST", "/api/auth/owner-device", body: Body(deviceName: name))
+    }
+
     func devices() async throws -> DevicesResponse { try await get("/api/devices") }
     func signOutDevice(id: String) async throws {
         let _: EmptyResponse = try await send("DELETE", "/api/devices/\(id)", body: Optional<String>.none)

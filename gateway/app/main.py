@@ -14,6 +14,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 from . import config
+from .accounts import OWNER_ID, Accounts, allows, is_owner, public_user, within_schedule
 from .alerts import AlertStore
 from .extras import DashboardFeeds, FrigateClient, Inbox, load_links
 from .lists import LIST_TOOLS, ListStore, make_list_tools
@@ -21,7 +22,7 @@ from .assistant import HOME_TOOLS, TOOLS, Assistant
 from .homeassistant import ACTIONS, SENSITIVE, HomeAssistantClient, describe
 from .infra import KumaClient, ProxmoxClient
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("dax")
@@ -35,6 +36,8 @@ inbox = Inbox(settings)
 feeds = DashboardFeeds(settings)
 frigate = FrigateClient(settings)
 list_store = ListStore(settings)
+accounts = Accounts(settings)
+current_user: contextvars.ContextVar[dict] = contextvars.ContextVar("current_user")
 
 # Device changes requested by Ask DAX wait here until the owner confirms them in the app.
 PENDING_TTL = 300
@@ -45,9 +48,49 @@ app = FastAPI(title="DAX gateway", version=VERSION, docs_url=None, redoc_url=Non
 bearer = HTTPBearer(auto_error=False)
 
 
-def require_token(creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer)) -> None:
-    if creds is None or not secrets.compare_digest(creds.credentials, settings.api_token):
+async def require_token(creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer)) -> dict:
+    """Every API call: who is this? The owner uses DAX_API_TOKEN; everyone else a device token."""
+    user = accounts.authenticate(creds.credentials) if creds else None
+    if user is None:
         raise HTTPException(status_code=401, detail="invalid token")
+    current_user.set(user)
+    return user
+
+
+def me() -> dict:
+    return current_user.get({"id": OWNER_ID, "role": "owner"})
+
+
+def need(resource: str) -> None:
+    if not allows(me(), resource):
+        raise HTTPException(status_code=403, detail="You don't have access to this.")
+
+
+def require_owner() -> None:
+    if not is_owner(me()):
+        raise HTTPException(status_code=403, detail="Only the owner can manage people.")
+
+
+async def home_area_ids() -> dict[str, str]:
+    """Area name -> area id, for permission checks on rooms."""
+    try:
+        return {a["name"]: a["id"] for a in await home._areas()}
+    except Exception:
+        return {}
+
+
+def entity_allowed(user: dict, entity: dict, area_ids: dict[str, str]) -> bool:
+    """Doors, locks and covers need their own switch; everything else follows its room."""
+    if user.get("role") in ("owner", "admin"):
+        return True
+    if not allows(user, "app.house"):
+        return False
+    if entity["domain"] in ("lock", "cover"):
+        return allows(user, f"entity.{entity['entity_id']}")
+    area = entity.get("area")
+    if area is None:
+        return False
+    return allows(user, f"area.{area_ids.get(area, area)}")
 
 
 # ---------- data helpers (also used as LLM tools) ----------
@@ -80,6 +123,14 @@ async def build_summary() -> dict:
     }
 
 
+def _systems_tool(fn):
+    async def wrapped(args: dict):
+        if not allows(me(), "app.systems"):
+            return {"error": "This person doesn't have access to servers or services."}
+        return await fn(args)
+    return wrapped
+
+
 async def tool_guests(args: dict) -> list[dict]:
     guests = await proxmox.guests()
     status = args.get("status", "any")
@@ -105,6 +156,11 @@ async def tool_home_devices(args: dict) -> list[dict]:
         entities = [e for e in entities if (e["area"] or "").lower() == wanted]
     if args.get("domain"):
         entities = [e for e in entities if e["domain"] == args["domain"]]
+    user = me()
+    if not allows(user, "app.house"):
+        return [{"error": "This person doesn't have access to the house."}]
+    area_ids = {a["name"]: a["id"] for a in data["areas"]}
+    entities = [e for e in entities if entity_allowed(user, e, area_ids)]
     keys = ("entity_id", "name", "state", "area", "device_class", "unit", "brightness_pct",
             "current_temperature", "target_temperature")
     return [{k: e[k] for k in keys if e.get(k) is not None} for e in entities]
@@ -120,6 +176,8 @@ async def tool_control_home(args: dict) -> dict:
     entity = await home.state(entity_id)
     if entity is None:
         return {"error": f"No entity called {entity_id}. Use list_home_devices to find it."}
+    if not entity_allowed(me(), entity, await home_area_ids()):
+        return {"error": "This person isn't allowed to control that device."}
     pending = create_pending(entity_id, action, value, entity)
     try:
         _chat_pending.get().append(pending)
@@ -141,6 +199,7 @@ def create_pending(entity_id: str, action: str, value: Any, entity: dict | None)
         "description": describe(entity, entity_id, action, value if isinstance(value, (int, float)) else None),
         "requires_biometrics": (domain, action) in SENSITIVE,
         "expires_at": now + PENDING_TTL,
+        "user_id": me()["id"],
     }
     pending_actions[item["id"]] = item
     return item
@@ -151,7 +210,7 @@ async def tool_send_to_phone(args: dict) -> dict:
     body = str(args.get("body") or "")
     sensitive = bool(args.get("sensitive"))
     kind = args.get("kind") if args.get("kind") in ("message", "project", "briefing", "security") else "message"
-    item = inbox.add(title, body, kind=kind, sensitive=sensitive)
+    item = inbox.add(title, body, kind=kind, sensitive=sensitive, user_id=me()["id"])
     # Sensitive content never goes through ntfy: the push only says something arrived.
     await alerts.push(title if not sensitive else "DAX sent you something sensitive",
                       "Open DAXMobile to read it." if sensitive else body[:180], "info")
@@ -159,7 +218,9 @@ async def tool_send_to_phone(args: dict) -> dict:
 
 
 async def tool_camera_detections(args: dict) -> list[dict]:
-    events = await frigate.events(limit=int(args.get("limit") or 20))
+    if not allows(me(), "app.cameras"):
+        return [{"error": "This person doesn't have access to cameras."}]
+    events = [e for e in await frigate.events(limit=int(args.get("limit") or 20)) if allows(me(), f"camera.{e['camera']}")]
     if args.get("camera"):
         events = [e for e in events if e["camera"] == args["camera"]]
     return events
@@ -201,16 +262,32 @@ CAMERA_TOOLS = [
     },
 ]
 
+async def _summary_tool(_a: dict) -> dict:
+    return await build_summary()
+
+
+async def _nodes_tool(_a: dict) -> list[dict]:
+    return await proxmox.nodes()
+
+
 tools = {
-    "get_infrastructure_summary": lambda _a: build_summary(),
-    "list_proxmox_nodes": lambda _a: proxmox.nodes(),
-    "list_proxmox_guests": tool_guests,
-    "list_service_monitors": tool_monitors,
-    "list_alerts": tool_alerts,
+    "get_infrastructure_summary": _systems_tool(_summary_tool),
+    "list_proxmox_nodes": _systems_tool(_nodes_tool),
+    "list_proxmox_guests": _systems_tool(tool_guests),
+    "list_service_monitors": _systems_tool(tool_monitors),
+    "list_alerts": _systems_tool(tool_alerts),
 }
 specs = list(TOOLS) + SEND_TOOLS + LIST_TOOLS
 tools["send_to_phone"] = tool_send_to_phone
-tools.update(make_list_tools(list_store))
+def _lists_tool(fn):
+    async def wrapped(args: dict):
+        if not allows(me(), "app.lists"):
+            return {"error": "This person doesn't have access to lists."}
+        return await fn(args)
+    return wrapped
+
+
+tools.update({name: _lists_tool(fn) for name, fn in make_list_tools(list_store).items()})
 if frigate.enabled:
     tools["list_camera_detections"] = tool_camera_detections
     specs += CAMERA_TOOLS
@@ -241,11 +318,13 @@ async def _reachable(coro) -> bool:
 
 @app.get("/api/summary", dependencies=[Depends(require_token)])
 async def summary() -> dict:
+    need("app.systems")
     return await build_summary()
 
 
 @app.get("/api/nodes", dependencies=[Depends(require_token)])
 async def nodes() -> dict:
+    need("app.systems")
     try:
         n, g = await asyncio.gather(proxmox.nodes(), proxmox.guests())
     except Exception as exc:
@@ -255,6 +334,7 @@ async def nodes() -> dict:
 
 @app.get("/api/monitors", dependencies=[Depends(require_token)])
 async def monitors() -> dict:
+    need("app.systems")
     try:
         return {"monitors": await kuma.monitors()}
     except Exception as exc:
@@ -263,11 +343,13 @@ async def monitors() -> dict:
 
 @app.get("/api/alerts", dependencies=[Depends(require_token)])
 async def list_alerts() -> dict:
+    need("app.systems")
     return {"alerts": alerts.list()}
 
 
 @app.post("/api/alerts/{alert_id}/ack", dependencies=[Depends(require_token)])
 async def ack_alert(alert_id: str) -> dict:
+    need("app.systems")
     if not alerts.acknowledge(alert_id):
         raise HTTPException(status_code=404, detail="no such alert")
     return {"ok": True}
@@ -285,8 +367,12 @@ class ChatIn(BaseModel):
 
 @app.post("/api/chat", dependencies=[Depends(require_token)])
 async def chat(body: ChatIn) -> dict:
+    need("app.askdax")
     collected: list[dict] = []
     _chat_pending.set(collected)
+    user = me()
+    body.context["speaker"] = f"{user.get('first_name', '')} {user.get('last_name', '')}".strip()
+    body.context["speaker_is_owner"] = is_owner(user)
     try:
         reply, used = await assistant.chat([m.model_dump() for m in body.messages], body.context)
     except Exception as exc:
@@ -309,8 +395,16 @@ def _require_home() -> None:
 @app.get("/api/home", dependencies=[Depends(require_token)])
 async def home_state() -> dict:
     _require_home()
+    need("app.house")
     try:
-        return await home.home()
+        data = await home.home()
+        user = me()
+        if user.get("role") in ("owner", "admin"):
+            return data
+        area_ids = {a["name"]: a["id"] for a in data["areas"]}
+        entities = [e for e in data["entities"] if entity_allowed(user, e, area_ids)]
+        used = {e["area"] for e in entities}
+        return {"areas": [a for a in data["areas"] if a["name"] in used], "entities": entities}
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Home Assistant unreachable: {exc.__class__.__name__}")
 
@@ -328,11 +422,24 @@ async def home_action(body: HomeActionIn) -> dict:
     return await _perform(body.entity_id, body.action, body.value)
 
 
+async def check_entity_access(entity_id: str) -> None:
+    user = me()
+    if user.get("role") in ("owner", "admin"):
+        return
+    entity = await home.state(entity_id)
+    if entity is None or not entity_allowed(user, entity, await home_area_ids()):
+        raise HTTPException(status_code=403, detail="You don't have access to this device.")
+    if entity["domain"] in ("lock", "cover") and not within_schedule(user):
+        raise HTTPException(status_code=403, detail="Your access to doors is outside your schedule right now.")
+
+
 @app.post("/api/actions/{action_id}/confirm", dependencies=[Depends(require_token)])
 async def confirm_action(action_id: str) -> dict:
-    item = pending_actions.pop(action_id, None)
-    if item is None or item["expires_at"] < time.time():
+    item = pending_actions.get(action_id)
+    if item is None or item["expires_at"] < time.time() or item.get("user_id") != me()["id"]:
+        pending_actions.pop(action_id, None)
         raise HTTPException(status_code=410, detail="That request has expired. Ask again.")
+    pending_actions.pop(action_id, None)
     return await _perform(item["entity_id"], item["action"], item["value"])
 
 
@@ -343,6 +450,7 @@ async def cancel_action(action_id: str) -> dict:
 
 
 async def _perform(entity_id: str, action: str, value: Optional[float]) -> dict:
+    await check_entity_access(entity_id)
     try:
         entity = await home.perform(entity_id, action, value)
     except ValueError as exc:
@@ -365,18 +473,24 @@ class InboxIn(BaseModel):
     link: Optional[str] = None
     attachment_name: Optional[str] = None
     notify: bool = True
+    user_id: Optional[str] = None      # owner only: send to someone else's Inbox
 
 
 @app.get("/api/inbox", dependencies=[Depends(require_token)])
 async def list_inbox() -> dict:
-    return {"items": inbox.list()}
+    return {"items": inbox.list(user_id=me()["id"])}
 
 
 @app.post("/api/inbox", dependencies=[Depends(require_token)])
 async def add_inbox(body: InboxIn) -> dict:
     """For DAX, scripts and automations on your server: put something in the owner's Inbox."""
+    target = body.user_id or me()["id"]
+    if target != me()["id"]:
+        require_owner()
+        if accounts.get(target) is None:
+            raise HTTPException(status_code=404, detail="no such person")
     item = inbox.add(body.title, body.body, kind=body.kind, sensitive=body.sensitive, source=body.source,
-                     link=body.link, attachment_name=body.attachment_name)
+                     link=body.link, attachment_name=body.attachment_name, user_id=target)
     if body.notify:
         await alerts.push(body.title if not body.sensitive else "DAX sent you something sensitive",
                           "Open DAXMobile to read it." if body.sensitive else body.body[:180], "info")
@@ -385,33 +499,102 @@ async def add_inbox(body: InboxIn) -> dict:
 
 @app.post("/api/inbox/{item_id}/read", dependencies=[Depends(require_token)])
 async def inbox_read(item_id: str) -> dict:
-    if not inbox.set_read(item_id, True):
+    if not inbox.set_read(item_id, True, user_id=me()["id"]):
         raise HTTPException(status_code=404, detail="no such item")
     return {"ok": True}
 
 
 @app.post("/api/inbox/{item_id}/unread", dependencies=[Depends(require_token)])
 async def inbox_unread(item_id: str) -> dict:
-    if not inbox.set_read(item_id, False):
+    if not inbox.set_read(item_id, False, user_id=me()["id"]):
         raise HTTPException(status_code=404, detail="no such item")
     return {"ok": True}
 
 
 @app.delete("/api/inbox/{item_id}", dependencies=[Depends(require_token)])
 async def inbox_delete(item_id: str) -> dict:
-    inbox.delete(item_id)
+    inbox.delete(item_id, user_id=me()["id"])
     return {"ok": True}
+
+
+# ---------- People & sign-in ----------
+
+@app.get("/api/me", dependencies=[Depends(require_token)])
+async def get_me() -> dict:
+    user = me()
+    return {"user": public_user(user), "is_owner": is_owner(user), "within_schedule": within_schedule(user)}
+
+
+class RedeemIn(BaseModel):
+    code: str = Field(min_length=6, max_length=40)
+    device_name: str = Field(default="iPhone", max_length=80)
+
+
+@app.post("/api/auth/redeem")
+async def redeem(body: RedeemIn) -> dict:
+    """First sign-in on a new phone: trade a one-time invite code for this phone's own token."""
+    result = accounts.redeem(body.code, body.device_name)
+    if result is None:
+        await asyncio.sleep(1.5)          # slow down guessing
+        raise HTTPException(status_code=401, detail="That invite code is wrong, used or expired.")
+    token, user = result
+    log.info("invite redeemed for %s %s on %s", user["first_name"], user["last_name"], body.device_name)
+    return {"token": token, "user": public_user(user)}
+
+
+@app.get("/api/users", dependencies=[Depends(require_token)])
+async def list_users() -> dict:
+    require_owner()
+    return {"users": [public_user(u) for u in accounts.all()]}
+
+
+@app.put("/api/users/{user_id}", dependencies=[Depends(require_token)])
+async def save_user(user_id: str, request: Request) -> dict:
+    require_owner()
+    data = await request.json()
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail="expected a person")
+    data["id"] = user_id
+    return public_user(accounts.save(data))
+
+
+@app.delete("/api/users/{user_id}", dependencies=[Depends(require_token)])
+async def delete_user(user_id: str) -> dict:
+    require_owner()
+    try:
+        accounts.delete(user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True}
+
+
+@app.post("/api/users/{user_id}/invite", dependencies=[Depends(require_token)])
+async def invite_user(user_id: str) -> dict:
+    require_owner()
+    try:
+        return accounts.create_invite(user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/users/{user_id}/signout", dependencies=[Depends(require_token)])
+async def sign_out_user(user_id: str) -> dict:
+    """Sign the person out on every device (they'll need a new invite)."""
+    require_owner()
+    return {"devices_removed": accounts.revoke_devices(user_id)}
 
 
 # ---------- Lists ----------
 
 @app.get("/api/lists", dependencies=[Depends(require_token)])
 async def get_lists() -> dict:
+    need("app.lists")
     return {"lists": list_store.all()}
 
 
 @app.put("/api/lists/{list_id}", dependencies=[Depends(require_token)])
 async def put_list(list_id: str, request: Request) -> dict:
+    need("app.lists")
     """The app sends the whole list after each change (last write wins)."""
     data = await request.json()
     if not isinstance(data, dict):
@@ -422,6 +605,7 @@ async def put_list(list_id: str, request: Request) -> dict:
 
 @app.delete("/api/lists/{list_id}", dependencies=[Depends(require_token)])
 async def delete_list(list_id: str) -> dict:
+    need("app.lists")
     list_store.delete(list_id)
     return {"ok": True}
 
@@ -430,11 +614,13 @@ async def delete_list(list_id: str) -> dict:
 
 @app.get("/api/ops", dependencies=[Depends(require_token)])
 async def ops() -> dict:
+    need("app.systems")
     return await feeds.ops()
 
 
 @app.get("/api/links", dependencies=[Depends(require_token)])
 async def links() -> dict:
+    need("app.systems")
     return {"links": load_links(settings.links_file)}
 
 
@@ -448,8 +634,9 @@ def _require_frigate() -> None:
 @app.get("/api/cameras", dependencies=[Depends(require_token)])
 async def cameras() -> dict:
     _require_frigate()
+    need("app.cameras")
     try:
-        return {"cameras": await frigate.cameras()}
+        return {"cameras": [c for c in await frigate.cameras() if allows(me(), f"camera.{c['name']}")]}
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Frigate unreachable: {exc.__class__.__name__}")
 
@@ -458,7 +645,9 @@ async def cameras() -> dict:
 async def camera_events(limit: int = 30) -> dict:
     _require_frigate()
     try:
-        return {"events": await frigate.events(limit=max(1, min(limit, 100)))}
+        need("app.cameras")
+        events = await frigate.events(limit=max(1, min(limit, 100)))
+        return {"events": [e for e in events if allows(me(), f"camera.{e['camera']}")]}
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Frigate unreachable: {exc.__class__.__name__}")
 
@@ -471,6 +660,11 @@ async def event_thumbnail(event_id: str) -> Response:
     _require_frigate()
     if not _SAFE_NAME.match(event_id):
         raise HTTPException(status_code=400, detail="bad id")
+    need("app.cameras")
+    if not allows(me(), "app.systems"):
+        events = {e["id"]: e for e in await frigate.events(limit=100)}
+        if event_id not in events or not allows(me(), f"camera.{events[event_id]['camera']}"):
+            raise HTTPException(status_code=403, detail="You don't have access to this camera.")
     try:
         content, kind = await frigate.image(f"/api/events/{event_id}/thumbnail.jpg")
     except Exception:
@@ -483,6 +677,8 @@ async def camera_latest(camera: str, h: int = 360) -> Response:
     _require_frigate()
     if not _SAFE_NAME.match(camera):
         raise HTTPException(status_code=400, detail="bad camera name")
+    need("app.cameras")
+    need(f"camera.{camera}")
     try:
         content, kind = await frigate.image(f"/api/{camera}/latest.jpg", {"h": max(120, min(h, 1080))})
     except Exception:
@@ -536,6 +732,8 @@ async def compose_briefing() -> dict:
 @app.post("/api/briefing", dependencies=[Depends(require_token)])
 async def briefing_now() -> dict:
     """Create a briefing immediately (also handy for testing)."""
+    if current_user.get(None) is not None:
+        require_owner()
     item = await compose_briefing()
     await alerts.push("Your morning briefing is ready", "Open DAXMobile to read it.", "info")
     return item

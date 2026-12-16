@@ -236,7 +236,7 @@ struct LinkTile: View {
                 .foregroundStyle(DAXTheme.accent)
                 .frame(width: 26)
             VStack(alignment: .leading, spacing: 2) {
-                Text(link.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(link.name).font(.subheadline.weight(.semibold)).lineLimit(2).minimumScaleFactor(0.85)
                 Text(link.subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                 Text(URL(string: link.url)?.host ?? link.url)
                     .font(.caption2).foregroundStyle(DAXTheme.accent.opacity(0.8)).lineLimit(1)

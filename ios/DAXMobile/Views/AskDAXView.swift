@@ -256,12 +256,18 @@ struct VoiceModeView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 10) {
                             ForEach(recent) { message in
-                                Text(LocalizedStringKey(message.content))
-                                    .font(message.role == "user" ? .body.weight(.medium) : .body)
-                                    .foregroundStyle(message.role == "user" ? DAXTheme.accent : .primary)
-                                    .frame(maxWidth: .infinity, alignment: message.role == "user" ? .trailing : .leading)
-                                    .multilineTextAlignment(message.role == "user" ? .trailing : .leading)
-                                    .id(message.id)
+                                Group {
+                                    if message.role == "user" {
+                                        Text(message.content)
+                                            .font(.body.weight(.medium))
+                                            .foregroundStyle(DAXTheme.accent)
+                                            .multilineTextAlignment(.trailing)
+                                            .frame(maxWidth: .infinity, alignment: .trailing)
+                                    } else {
+                                        MarkdownText(message.content)
+                                    }
+                                }
+                                .id(message.id)
                             }
                             if !voice.transcript.isEmpty && voice.phase == .listening {
                                 Text(voice.transcript)
@@ -355,7 +361,13 @@ struct MessageBubble: View {
         HStack {
             if isUser { Spacer(minLength: 40) }
             VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
-                Text(LocalizedStringKey(message.content))   // renders basic Markdown
+                Group {
+                    if isUser {
+                        Text(message.content)
+                    } else {
+                        MarkdownText(message.content)   // paragraphs, lists and bold
+                    }
+                }
                     .textSelection(.enabled)
                     .padding(12)
                     .background(isUser ? DAXTheme.accent.opacity(0.85) : DAXTheme.card,

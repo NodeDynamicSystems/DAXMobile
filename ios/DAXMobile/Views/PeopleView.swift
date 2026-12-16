@@ -107,10 +107,12 @@ struct PersonRow: View {
                 HStack(spacing: 8) {
                     Text(user.role.title).font(.caption).foregroundStyle(.secondary)
                     if user.faceEnrolled {
-                        Label("Face", systemImage: "faceid").font(.caption2).foregroundStyle(.green)
+                        Image(systemName: "faceid").font(.caption).foregroundStyle(.green)
+                            .accessibilityLabel("Face enrolled")
                     }
                     if user.schedule != nil {
-                        Label("Schedule", systemImage: "clock").font(.caption2).foregroundStyle(.secondary)
+                        Image(systemName: "clock").font(.caption).foregroundStyle(.secondary)
+                            .accessibilityLabel("Has a schedule")
                     }
                 }
             }

@@ -42,7 +42,7 @@ final class VoiceController: NSObject, ObservableObject {
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playAndRecord, mode: .voiceChat,
-                                    options: [.defaultToSpeaker, .allowBluetooth, .duckOthers])
+                                    options: [.defaultToSpeaker, .allowBluetoothHFP, .duckOthers])
             try session.setActive(true, options: .notifyOthersOnDeactivation)
         } catch {
             errorMessage = "Couldn't start audio: \(error.localizedDescription)"

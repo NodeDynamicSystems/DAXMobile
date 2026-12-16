@@ -26,7 +26,7 @@ enum DemoMode {
 
     static let config = DAXServerConfig(baseURL: URL(string: "https://dax-gateway.tailnet.ts.net")!, token: "demo")
 
-    static let health = GatewayHealth(status: "ok", version: "0.2.0", llm: true, proxmox: true, kuma: true, homeAssistant: true)
+    static let health = GatewayHealth(status: "ok", version: "0.3.0", llm: true, proxmox: true, kuma: true, homeAssistant: true)
 
     static let nodes: [ProxmoxNode] = [
         ProxmoxNode(name: "pve-r720", status: "online", cpu: 0.07, memUsed: 41 * gib, memTotal: 128 * gib,

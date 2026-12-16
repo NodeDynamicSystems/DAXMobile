@@ -218,7 +218,7 @@ final class DAXAppState: ObservableObject {
             // Server wins, except for lists changed here that haven't reached it yet.
             let local = Dictionary(uniqueKeysWithValues: lists.map { ($0.id, $0) })
             lists = remote.filter { !deletedLists.contains($0.id) }.map { dirtyLists.contains($0.id) ? (local[$0.id] ?? $0) : $0 }
-                + lists.filter { dirtyLists.contains($0.id) && !remote.contains(where: { r in r.id == $0.id }) }
+                + lists.filter { list in dirtyLists.contains(list.id) && !remote.contains { $0.id == list.id } }
             saveListsLocally()
         }
         if let feeds = try? await opsTask { ops = feeds }

@@ -66,6 +66,8 @@ curl -H "Authorization: Bearer $DAX_API_TOKEN" -H 'Content-Type: application/jso
 
 Items with `"sensitive": true` are hidden behind Face ID in the app, and their push notification never contains the content. A morning briefing arrives daily at `BRIEFING_TIME`.
 
+**Lists.** DAX creates and keeps lists itself (groceries, projects, packing) with the `get_lists`, `create_list`, `add_list_items` and `update_list_items` tools, and you see and edit them in Inbox → Lists. Items DAX only *suspects* you need are added as suggestions for you to approve. A list can have a place (grocery stores, pharmacies, hardware stores…); the phone reminds you when you pass one and that list has items left, even while the server is offline.
+
 **Push alerts now.** Until the app has native push, install the ntfy iOS app and subscribe to the topic in `NTFY_URL`.
 
 ## 2. Build the app (no Mac needed)

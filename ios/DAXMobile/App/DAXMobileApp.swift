@@ -48,6 +48,8 @@ struct RootView: View {
                 NavigationStack { PeopleView() }
             } else if DemoMode.screen == "person" {
                 NavigationStack { PersonEditorView(user: app.people.first { $0.role == .guest } ?? app.people[0]) }
+            } else if DemoMode.screen == "list", let list = app.lists.first {
+                NavigationStack { ListDetailView(listID: list.id) }
             } else if DemoMode.screen == "routines" {
                 NavigationStack { RoutinesView() }
             } else if DemoMode.screen == "history" {

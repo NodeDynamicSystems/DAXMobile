@@ -1,16 +1,15 @@
 import SwiftUI
 
-/// The House tab: Home Assistant devices, Frigate cameras and the shopping list.
+/// The House tab: Home Assistant devices and Frigate cameras.
 struct HouseTabView: View {
     @EnvironmentObject var app: DAXAppState
-    @State private var segment = DemoMode.screen == "cameras" ? 1 : DemoMode.screen == "lists" ? 2 : 0
+    @State private var segment = DemoMode.screen == "cameras" ? 1 : 0
 
     var body: some View {
         VStack(spacing: 0) {
             Picker("Show", selection: $segment) {
                 Text("Devices").tag(0)
                 Text("Cameras").tag(1)
-                Text("Lists").tag(2)
             }
             .pickerStyle(.segmented)
             .padding(.horizontal)
@@ -18,8 +17,7 @@ struct HouseTabView: View {
 
             switch segment {
             case 0: HouseView()
-            case 1: CamerasView()
-            default: ShoppingListView(grocery: app.grocery)
+            default: CamerasView()
             }
         }
         .background(DAXTheme.background.ignoresSafeArea())

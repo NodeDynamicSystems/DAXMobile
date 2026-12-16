@@ -40,11 +40,16 @@ final class DAXAppState: ObservableObject {
     /// Sensitive items unlocked with Face ID; forgotten whenever the app locks.
     @Published var revealedSensitive: Set<String> = []
 
-    // House: cameras and shopping list
+    // House: cameras
     @Published var cameras: [FrigateCamera] = []
     @Published var cameraEvents: [CameraEvent] = []
-    @Published var shopping: [ShoppingItem] = LocalStore.load([ShoppingItem].self, "shopping") ?? []
-    let grocery = GroceryMonitor()
+
+    // Lists DAX (or you) keep. Cached on the phone so place reminders work offline;
+    // changes made while the server is unreachable are sent on the next refresh.
+    @Published var lists: [DAXList] = LocalStore.load([DAXList].self, "lists") ?? []
+    private var dirtyLists: Set<String> = Set(LocalStore.load([String].self, "lists-dirty") ?? [])
+    private var deletedLists: Set<String> = Set(LocalStore.load([String].self, "lists-deleted") ?? [])
+    let places = PlaceMonitor()
 
     // People & Access, Routines
     @Published var people: [DAXUser] = LocalStore.load([DAXUser].self, "people") ?? [DAXUser(firstName: "You", lastName: "", role: .owner)]
@@ -64,9 +69,7 @@ final class DAXAppState: ObservableObject {
     private var client: DAXAPIClient?
 
     init() {
-        grocery.pendingItems = { [weak self] in
-            self?.shopping.filter { !$0.done && !$0.suggested }.map(\.name) ?? []
-        }
+        places.activeLists = { [weak self] in self?.lists ?? [] }
         if DemoMode.isOn {
             loadDemo()
         } else {
@@ -96,7 +99,7 @@ final class DAXAppState: ObservableObject {
         links = LocalStore.load([QuickLink].self, "links") ?? DemoMode.links
         cameras = DemoMode.cameras
         cameraEvents = DemoMode.cameraEvents
-        shopping = LocalStore.load([ShoppingItem].self, "shopping") ?? DemoMode.shopping
+        lists = LocalStore.load([DAXList].self, "lists") ?? DemoMode.lists
         people = LocalStore.load([DAXUser].self, "people") ?? DemoMode.people
         routines = LocalStore.load([Routine].self, "routines") ?? DemoMode.routines
         ops = DemoMode.ops
@@ -182,6 +185,8 @@ final class DAXAppState: ObservableObject {
         async let monitorsTask = client.monitors()
         async let alertsTask = client.alerts()
         async let homeTask = client.home()
+        await pushDirtyLists(client)
+        async let listsTask = client.lists()
         async let inboxTask = client.inbox()
         async let opsTask = client.ops()
         async let camerasTask = client.cameras()
@@ -209,6 +214,13 @@ final class DAXAppState: ObservableObject {
         }
 
         if let items = try? await inboxTask.items { inbox = items }
+        if let remote = try? await listsTask.lists {
+            // Server wins, except for lists changed here that haven't reached it yet.
+            let local = Dictionary(uniqueKeysWithValues: lists.map { ($0.id, $0) })
+            lists = remote.filter { !deletedLists.contains($0.id) }.map { dirtyLists.contains($0.id) ? (local[$0.id] ?? $0) : $0 }
+                + lists.filter { dirtyLists.contains($0.id) && !remote.contains(where: { r in r.id == $0.id }) }
+            saveListsLocally()
+        }
         if let feeds = try? await opsTask { ops = feeds }
         if let list = try? await camerasTask.cameras { cameras = list }
         if let list = try? await eventsTask.events { cameraEvents = list }
@@ -335,6 +347,15 @@ final class DAXAppState: ObservableObject {
             try? await Task.sleep(nanoseconds: 700_000_000)
             isSending = false
             var reply = DemoMode.reply(to: trimmed)
+            let lower = trimmed.lowercased()
+            if let addRange = lower.range(of: "add "), lower.distance(from: lower.startIndex, to: addRange.lowerBound) <= 7,
+               let toRange = lower.range(of: " to ", options: .backwards), toRange.lowerBound > addRange.upperBound {
+                let what = String(lower[addRange.upperBound..<toRange.lowerBound])
+                let listName = String(lower[toRange.upperBound...])
+                    .replacingOccurrences(of: "my ", with: "").replacingOccurrences(of: "the ", with: "")
+                    .replacingOccurrences(of: " list", with: "").trimmingCharacters(in: CharacterSet(charactersIn: " .!"))
+                reply = ChatMessage(role: "assistant", content: demoAddToList(what, listTitle: listName), toolsUsed: ["add_list_items"])
+            }
             reply.viaVoice = viaVoice
             chat.append(reply)
             saveConversation()
@@ -370,35 +391,109 @@ final class DAXAppState: ObservableObject {
         try? await client?.data("/api/cameras/events/\(id)/thumbnail.jpg")
     }
 
-    // MARK: Shopping list (kept on the phone so store reminders work offline)
+    // MARK: Lists
 
-    private func saveShopping() { LocalStore.save(shopping, "shopping") }
-
-    func addShopping(_ name: String) {
-        shopping.insert(ShoppingItem(name: name), at: 0)
-        saveShopping()
+    private func saveListsLocally() {
+        LocalStore.save(lists, "lists")
+        LocalStore.save(Array(dirtyLists), "lists-dirty")
+        LocalStore.save(Array(deletedLists), "lists-deleted")
+        places.listsChanged()
     }
 
-    func toggleShopping(_ item: ShoppingItem) {
-        guard let i = shopping.firstIndex(where: { $0.id == item.id }) else { return }
-        shopping[i].done.toggle()
-        saveShopping()
+    /// Apply a change to one list, save it, and send it to the gateway.
+    private func mutateList(_ id: String, _ change: (inout DAXList) -> Void) {
+        guard let i = lists.firstIndex(where: { $0.id == id }) else { return }
+        change(&lists[i])
+        lists[i].updatedAt = Date()
+        dirtyLists.insert(id)
+        saveListsLocally()
+        let list = lists[i]
+        if !DemoMode.isOn, let client {
+            Task {
+                if (try? await client.saveList(list)) != nil {
+                    dirtyLists.remove(list.id)
+                    saveListsLocally()
+                }
+            }
+        }
     }
 
-    func removeShopping(_ ids: [UUID]) {
-        shopping.removeAll { ids.contains($0.id) }
-        saveShopping()
+    private func pushDirtyLists(_ client: DAXAPIClient) async {
+        for id in deletedLists {
+            if (try? await client.deleteList(id: id)) != nil { deletedLists.remove(id) }
+        }
+        for list in lists where dirtyLists.contains(list.id) {
+            if (try? await client.saveList(list)) != nil { dirtyLists.remove(list.id) }
+        }
+        saveListsLocally()
     }
 
-    func clearDoneShopping() {
-        shopping.removeAll { $0.done }
-        saveShopping()
+    func createList(_ title: String, place: PlaceKind?) {
+        let list = DAXList(title: title, place: place)
+        lists.insert(list, at: 0)
+        mutateList(list.id) { _ in }
     }
 
-    func approveSuggestion(_ item: ShoppingItem, accept: Bool) {
-        guard let i = shopping.firstIndex(where: { $0.id == item.id }) else { return }
-        if accept { shopping[i].suggested = false } else { shopping.remove(at: i) }
-        saveShopping()
+    func deleteList(_ list: DAXList) {
+        lists.removeAll { $0.id == list.id }
+        dirtyLists.remove(list.id)
+        if !DemoMode.isOn { deletedLists.insert(list.id) }
+        saveListsLocally()
+        if !DemoMode.isOn, let client {
+            Task {
+                if (try? await client.deleteList(id: list.id)) != nil {
+                    deletedLists.remove(list.id)
+                    saveListsLocally()
+                }
+            }
+        }
+    }
+
+    func addItem(_ text: String, to list: DAXList) {
+        mutateList(list.id) { $0.items.insert(ListItem(text: text), at: 0) }
+    }
+
+    func toggle(_ item: ListItem, in list: DAXList) {
+        mutateList(list.id) { l in
+            if let i = l.items.firstIndex(where: { $0.id == item.id }) { l.items[i].done.toggle() }
+        }
+    }
+
+    func removeItems(_ ids: [String], from list: DAXList) {
+        mutateList(list.id) { $0.items.removeAll { ids.contains($0.id) } }
+    }
+
+    func clearCompleted(in list: DAXList) {
+        mutateList(list.id) { $0.items.removeAll { $0.done && !$0.suggested } }
+    }
+
+    func resolveSuggestion(_ item: ListItem, in list: DAXList, accept: Bool) {
+        mutateList(list.id) { l in
+            guard let i = l.items.firstIndex(where: { $0.id == item.id }) else { return }
+            if accept { l.items[i].suggested = false } else { l.items.remove(at: i) }
+        }
+    }
+
+    func setPlace(_ place: PlaceKind?, for list: DAXList) {
+        mutateList(list.id) { $0.place = place }
+    }
+
+    /// Demo only: what DAX would do on the server when you ask it to add something.
+    func demoAddToList(_ text: String, listTitle: String?) -> String {
+        let target = lists.first { l in listTitle.map { l.title.localizedCaseInsensitiveContains($0) } ?? false }
+            ?? lists.first { $0.place == .grocery } ?? lists.first
+        guard let target else {
+            createList("To do", place: nil)
+            return demoAddToList(text, listTitle: "To do")
+        }
+        let items = text.components(separatedBy: CharacterSet(charactersIn: ",&"))
+            .flatMap { $0.components(separatedBy: " and ") }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        mutateList(target.id) { l in
+            for name in items.reversed() { l.items.insert(ListItem(text: name.prefix(1).uppercased() + name.dropFirst(), addedBy: "DAX"), at: 0) }
+        }
+        return "Added \(items.joined(separator: ", ")) to **\(target.title)**."
     }
 
     // MARK: People & Access
@@ -409,7 +504,7 @@ final class DAXAppState: ObservableObject {
         var list: [AccessResource] = [
             AccessResource(id: "app.house", name: "House devices", group: "App", icon: "house.fill"),
             AccessResource(id: "app.cameras", name: "Cameras tab", group: "App", icon: "video.fill"),
-            AccessResource(id: "app.lists", name: "Shopping list", group: "App", icon: "cart.fill"),
+            AccessResource(id: "app.lists", name: "Lists", group: "App", icon: "checklist"),
             AccessResource(id: "app.askdax", name: "Ask DAX", group: "App", icon: "bubble.left.and.text.bubble.right.fill"),
             AccessResource(id: "app.inbox", name: "Inbox", group: "App", icon: "tray.fill"),
             AccessResource(id: "app.systems", name: "Systems and servers", group: "App", icon: "server.rack"),
@@ -459,15 +554,15 @@ final class DAXAppState: ObservableObject {
     func setRoutine(_ routine: Routine, enabled: Bool) {
         guard let i = routines.firstIndex(where: { $0.id == routine.id }) else { return }
         routines[i].enabled = enabled
-        if routine.id == "grocery" { grocery.setEnabled(enabled) }
+        if routine.id == "places" { places.setEnabled(enabled) }
         LocalStore.save(routines, "routines")
     }
 
-    func setGroceryReminders(_ on: Bool) {
-        if let routine = routines.first(where: { $0.id == "grocery" }) {
+    func setPlaceReminders(_ on: Bool) {
+        if let routine = routines.first(where: { $0.id == "places" }) {
             setRoutine(routine, enabled: on)
         } else {
-            grocery.setEnabled(on)
+            places.setEnabled(on)
         }
     }
 

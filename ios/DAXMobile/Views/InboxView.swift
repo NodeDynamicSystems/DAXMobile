@@ -28,72 +28,75 @@ struct InboxResponse: Decodable {
     let items: [InboxItem]
 }
 
+/// Everything DAX makes for you: messages, lists and alerts.
 struct InboxView: View {
     @EnvironmentObject var app: DAXAppState
-    @State private var filter = 0     // 0 all, 1 from DAX, 2 alerts
-
-    private enum Row: Identifiable {
-        case item(InboxItem)
-        case alert(DAXAlert)
-        var id: String {
-            switch self { case .item(let i): return "i-\(i.id)"; case .alert(let a): return "a-\(a.id)" }
-        }
-        var date: Date {
-            switch self { case .item(let i): return i.createdAt; case .alert(let a): return a.createdAt }
-        }
-    }
-
-    private var rows: [Row] {
-        var result: [Row] = []
-        if filter != 2 { result += app.inbox.map(Row.item) }
-        if filter != 1 { result += app.alerts.filter { !$0.acknowledged || filter == 2 }.map(Row.alert) }
-        return result.sorted { $0.date > $1.date }
-    }
+    @State private var segment = DemoMode.screen == "lists" || DemoMode.screen == "list" ? 1 : DemoMode.screen == "alerts" ? 2 : 0
 
     var body: some View {
-        List {
-            Picker("Show", selection: $filter) {
-                Text("All").tag(0)
-                Text("From DAX").tag(1)
+        VStack(spacing: 0) {
+            Picker("Show", selection: $segment) {
+                Text("Messages").tag(0)
+                Text("Lists").tag(1)
                 Text("Alerts").tag(2)
             }
             .pickerStyle(.segmented)
-            .listRowBackground(Color.clear)
+            .padding(.horizontal)
+            .padding(.bottom, 6)
 
-            if rows.isEmpty {
-                ContentUnavailableView("All caught up", systemImage: "tray",
-                                       description: Text("Briefings, messages and anything DAX sends you will appear here."))
-                    .listRowBackground(Color.clear)
-            }
-
-            ForEach(rows) { row in
-                switch row {
-                case .item(let item):
-                    NavigationLink(value: item) { InboxRow(item: item, revealed: app.revealedSensitive.contains(item.id)) }
-                        .swipeActions(edge: .trailing) {
-                            Button("Delete", role: .destructive) { Task { await app.deleteInbox(item) } }
-                        }
-                        .swipeActions(edge: .leading) {
-                            Button(item.read ? "Unread" : "Read") { Task { await app.setRead(item, !item.read) } }
-                                .tint(DAXTheme.accent)
-                        }
-                case .alert(let alert):
-                    AlertRow(alert: alert)
-                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-                        .listRowBackground(Color.clear)
-                        .swipeActions {
-                            if !alert.acknowledged {
-                                Button("Acknowledge") { Task { await app.acknowledge(alert) } }.tint(.green)
-                            }
-                        }
-                }
+            switch segment {
+            case 0: messages
+            case 1: ListsOverview()
+            default: alertsList
             }
         }
-        .scrollContentBackground(.hidden)
         .background(DAXTheme.background.ignoresSafeArea())
         .navigationTitle("Inbox")
         .navigationDestination(for: InboxItem.self) { InboxDetailView(item: $0) }
+        .navigationDestination(for: ListRoute.self) { ListDetailView(listID: $0.id) }
         .refreshable { await app.refresh() }
+    }
+
+    private var messages: some View {
+        List {
+            if app.inbox.isEmpty {
+                ContentUnavailableView("All caught up", systemImage: "tray",
+                                       description: Text("Briefings, messages and anything DAX sends you appear here."))
+                    .listRowBackground(Color.clear)
+            }
+            ForEach(app.inbox.sorted { $0.createdAt > $1.createdAt }) { item in
+                NavigationLink(value: item) { InboxRow(item: item, revealed: app.revealedSensitive.contains(item.id)) }
+                    .swipeActions(edge: .trailing) {
+                        Button("Delete", role: .destructive) { Task { await app.deleteInbox(item) } }
+                    }
+                    .swipeActions(edge: .leading) {
+                        Button(item.read ? "Unread" : "Read") { Task { await app.setRead(item, !item.read) } }
+                            .tint(DAXTheme.accent)
+                    }
+            }
+        }
+        .scrollContentBackground(.hidden)
+    }
+
+    private var alertsList: some View {
+        List {
+            if app.alerts.isEmpty {
+                ContentUnavailableView("All clear", systemImage: "checkmark.shield",
+                                       description: Text("No alerts from Uptime Kuma or the gateway."))
+                    .listRowBackground(Color.clear)
+            }
+            ForEach(app.alerts.sorted { $0.createdAt > $1.createdAt }) { alert in
+                AlertRow(alert: alert)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                    .listRowBackground(Color.clear)
+                    .swipeActions {
+                        if !alert.acknowledged {
+                            Button("Acknowledge") { Task { await app.acknowledge(alert) } }.tint(.green)
+                        }
+                    }
+            }
+        }
+        .scrollContentBackground(.hidden)
     }
 }
 

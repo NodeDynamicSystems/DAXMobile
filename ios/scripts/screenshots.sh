@@ -42,7 +42,8 @@ shot 01-lock         -DAXScreen lock
 shot 02-overview     -DAXTab 0
 shot 03-house        -DAXTab 1
 shot 04-cameras      -DAXTab 1 -DAXScreen cameras
-shot 05-lists        -DAXTab 1 -DAXScreen lists
+shot 05-lists        -DAXTab 3 -DAXScreen lists
+shot 05b-list        -DAXScreen list
 shot 06-ask-dax      -DAXTab 2
 shot 07-history      -DAXScreen history
 shot 08-voice        -DAXScreen voice

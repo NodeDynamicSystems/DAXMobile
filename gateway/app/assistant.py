@@ -229,6 +229,9 @@ class Assistant:
             "You can read infrastructure state but cannot start, stop or change servers.",
             "You can control Home Assistant devices with control_home_device, but every change waits for the owner "
             "to tap Confirm. Never claim a device changed until they confirm; say it is waiting for confirmation.",
+            "You manage the owner's lists (get_lists, create_list, add_list_items, update_list_items) on your own; "
+            "no confirmation needed. Keep related items on one list and give lists a place when a store visit fits.",
+            "Use send_to_phone for anything the owner should keep or come back to.",
             "",
             f"Current time: {context.get('now', 'unknown')} ({context.get('timezone', 'unknown')}).",
         ]

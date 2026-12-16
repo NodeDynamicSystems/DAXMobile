@@ -145,8 +145,10 @@ enum DemoMode {
                       - UPS on utility power, 100% battery
                       - Certificates: all healthy, next renewal in 23 days
 
-                      ## Shopping
-                      You have 4 items on your list. I'll remind you when you pass a grocery store.
+                      ## Lists
+                      - **Groceries**: 4 items, plus 2 suggestions for you to approve
+                      - **Hardware store**: 3 items for the rack re-cable
+                      I'll remind you when you pass a store.
                       """,
                       createdAt: now.addingTimeInterval(-2 * 3600), read: false, sensitive: false, source: "DAX"),
             InboxItem(id: "p1", kind: "project", title: "Rack power upgrade: options ready",
@@ -241,15 +243,39 @@ enum DemoMode {
 
     // MARK: Lists
 
-    static var shopping: [ShoppingItem] {
-        [
-            ShoppingItem(name: "Butter", addedBy: "DAX", reason: "Fridge camera: almost empty", suggested: true),
-            ShoppingItem(name: "Orange juice", addedBy: "DAX", reason: "Fridge camera: last carton opened yesterday", suggested: true),
-            ShoppingItem(name: "Milk", addedBy: "DAX"),
-            ShoppingItem(name: "Eggs"),
-            ShoppingItem(name: "Coffee beans"),
-            ShoppingItem(name: "Paper towels", addedBy: "Alex"),
-            ShoppingItem(name: "Bread", done: true),
+    static var lists: [DAXList] {
+        let now = Date()
+        return [
+            DAXList(id: "groceries", title: "Groceries", icon: "cart.fill", createdBy: "DAX", place: .grocery, items: [
+                ListItem(text: "Butter", addedBy: "DAX", reason: "Fridge camera: almost empty", suggested: true),
+                ListItem(text: "Orange juice", addedBy: "DAX", reason: "Fridge camera: last carton opened yesterday", suggested: true),
+                ListItem(text: "Milk", addedBy: "DAX", reason: "Fridge camera"),
+                ListItem(text: "Eggs"),
+                ListItem(text: "Coffee beans"),
+                ListItem(text: "Paper towels", addedBy: "Alex"),
+                ListItem(text: "Bread", done: true),
+            ], updatedAt: now.addingTimeInterval(-40 * 60)),
+            DAXList(id: "hardware", title: "Hardware store", icon: "wrench.and.screwdriver.fill", createdBy: "DAX", place: .store, items: [
+                ListItem(text: "Cat6 patch cables, 1 ft (×6)", addedBy: "DAX", reason: "For the rack re-cable"),
+                ListItem(text: "Velcro cable ties", addedBy: "DAX"),
+                ListItem(text: "M6 cage nuts (pack of 50)", addedBy: "DAX"),
+            ], updatedAt: now.addingTimeInterval(-5 * 3600)),
+            DAXList(id: "rack-upgrade", title: "Rack power upgrade", icon: "bolt.fill", createdBy: "DAX", items: [
+                ListItem(text: "Measure current draw of both servers", done: true, addedBy: "DAX"),
+                ListItem(text: "Pick UPS option (see Inbox)", addedBy: "DAX"),
+                ListItem(text: "Order UPS and network card", addedBy: "DAX"),
+                ListItem(text: "Schedule maintenance window", addedBy: "DAX"),
+                ListItem(text: "Configure NUT shutdown on both hosts", addedBy: "DAX"),
+            ], updatedAt: now.addingTimeInterval(-5 * 3600)),
+            DAXList(id: "cabin", title: "Weekend at the cabin", icon: "bag.fill", createdBy: "DAX", items: [
+                ListItem(text: "Warm jacket", addedBy: "DAX", reason: "Forecast: −18° on Saturday"),
+                ListItem(text: "Phone charger and power bank", addedBy: "DAX"),
+                ListItem(text: "Snacks for the drive"),
+            ], updatedAt: now.addingTimeInterval(-26 * 3600)),
+            DAXList(id: "gifts", title: "Gift ideas", icon: "gift.fill", createdBy: "You", items: [
+                ListItem(text: "Headphones for Alex"),
+                ListItem(text: "Board game"),
+            ], updatedAt: now.addingTimeInterval(-3 * 86_400)),
         ]
     }
 
@@ -281,8 +307,8 @@ enum DemoMode {
 
     /// The routines shown in a real (non-demo) install before the gateway provides its own.
     static let defaultRoutines: [Routine] = [
-        Routine(id: "grocery", name: "Grocery reminder", detail: "When your shopping list has items, you get a notification as you pass a grocery store.",
-                trigger: "Passing a grocery store", icon: "cart.badge.clock", enabled: false, runsOnPhone: true),
+        Routine(id: "places", name: "Place reminders", detail: "When a list with a place (like grocery stores) has items left, you get a notification as you pass one.",
+                trigger: "Passing a place a list needs", icon: "location.circle.fill", enabled: false, runsOnPhone: true),
     ]
 
     static var routines: [Routine] {
@@ -294,8 +320,11 @@ enum DemoMode {
             Routine(id: "leaving", name: "Leaving-home check", detail: "When you drive away, DAX checks doors, the garage and lights, and sends you a note if something's open. Changes still need your confirmation.",
                     trigger: "When you leave home", icon: "figure.walk.departure", enabled: true,
                     log: [RoutineRun(date: now.addingTimeInterval(-4 * 86_400), summary: "Garage door open: asked you, closed after confirmation")]),
-            Routine(id: "grocery", name: "Grocery reminder", detail: "When your shopping list has items, you get a notification as you pass a grocery store. Runs on your iPhone.",
-                    trigger: "Passing a grocery store", icon: "cart.badge.clock", enabled: false, runsOnPhone: true),
+            Routine(id: "places", name: "Place reminders", detail: "When a list with a place (like grocery or hardware stores) has items left, you get a notification as you pass one. Runs on your iPhone.",
+                    trigger: "Passing a place a list needs", icon: "location.circle.fill", enabled: false, runsOnPhone: true),
+            Routine(id: "lists", name: "List keeping", detail: "DAX creates and updates lists for you (groceries, projects, packing) and suggests items it notices you need. Suggestions wait for your approval.",
+                    trigger: "Whenever DAX notices something", icon: "checklist", enabled: true,
+                    log: [RoutineRun(date: now.addingTimeInterval(-26 * 3600), summary: "Made a packing list for the cabin weekend")]),
             Routine(id: "fridge", name: "Fridge restock suggestions", detail: "The kitchen camera watches what's taken out of the fridge and suggests items for your list. You approve each one.",
                     trigger: "Fridge camera sees an item running low", icon: "refrigerator.fill", enabled: true,
                     log: [RoutineRun(date: now.addingTimeInterval(-6 * 3600), summary: "Suggested butter and orange juice")]),
@@ -367,6 +396,9 @@ enum DemoMode {
         }
         if q.contains("lock") || q.contains("door") {
             return answer("The **front door is locked**. The back door is closed, and the **kitchen window is open**.", ["list_home_devices"])
+        }
+        if q.contains("list") {
+            return answer("You have 5 lists. **Groceries** has 4 items and 2 suggestions, **Hardware store** has 3. They're in Inbox › Lists. Say \"add milk to groceries\" to add something.", ["get_lists"])
         }
         if q.contains("garage") {
             return answer("The garage door is closed. Want me to open it?", ["list_home_devices"])

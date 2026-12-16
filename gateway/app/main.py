@@ -16,11 +16,12 @@ from pydantic import BaseModel, Field
 from . import config
 from .alerts import AlertStore
 from .extras import DashboardFeeds, FrigateClient, Inbox, load_links
+from .lists import LIST_TOOLS, ListStore, make_list_tools
 from .assistant import HOME_TOOLS, TOOLS, Assistant
 from .homeassistant import ACTIONS, SENSITIVE, HomeAssistantClient, describe
 from .infra import KumaClient, ProxmoxClient
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("dax")
@@ -33,6 +34,7 @@ home = HomeAssistantClient(settings)
 inbox = Inbox(settings)
 feeds = DashboardFeeds(settings)
 frigate = FrigateClient(settings)
+list_store = ListStore(settings)
 
 # Device changes requested by Ask DAX wait here until the owner confirms them in the app.
 PENDING_TTL = 300
@@ -206,8 +208,9 @@ tools = {
     "list_service_monitors": tool_monitors,
     "list_alerts": tool_alerts,
 }
-specs = list(TOOLS) + SEND_TOOLS
+specs = list(TOOLS) + SEND_TOOLS + LIST_TOOLS
 tools["send_to_phone"] = tool_send_to_phone
+tools.update(make_list_tools(list_store))
 if frigate.enabled:
     tools["list_camera_detections"] = tool_camera_detections
     specs += CAMERA_TOOLS
@@ -397,6 +400,29 @@ async def inbox_unread(item_id: str) -> dict:
 @app.delete("/api/inbox/{item_id}", dependencies=[Depends(require_token)])
 async def inbox_delete(item_id: str) -> dict:
     inbox.delete(item_id)
+    return {"ok": True}
+
+
+# ---------- Lists ----------
+
+@app.get("/api/lists", dependencies=[Depends(require_token)])
+async def get_lists() -> dict:
+    return {"lists": list_store.all()}
+
+
+@app.put("/api/lists/{list_id}", dependencies=[Depends(require_token)])
+async def put_list(list_id: str, request: Request) -> dict:
+    """The app sends the whole list after each change (last write wins)."""
+    data = await request.json()
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail="expected a list object")
+    data["id"] = list_id
+    return list_store.put(data)
+
+
+@app.delete("/api/lists/{list_id}", dependencies=[Depends(require_token)])
+async def delete_list(list_id: str) -> dict:
+    list_store.delete(list_id)
     return {"ok": True}
 
 

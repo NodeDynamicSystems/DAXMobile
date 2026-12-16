@@ -29,6 +29,7 @@ final class DAXAPIClient {
     private let encoder: JSONEncoder = {
         let e = JSONEncoder()
         e.keyEncodingStrategy = .convertToSnakeCase
+        e.dateEncodingStrategy = .secondsSince1970
         return e
     }()
 
@@ -55,6 +56,15 @@ final class DAXAPIClient {
 
     func inbox() async throws -> InboxResponse { try await get("/api/inbox") }
     func ops() async throws -> OpsResponse { try await get("/api/ops") }
+    func lists() async throws -> ListsResponse { try await get("/api/lists") }
+
+    func saveList(_ list: DAXList) async throws {
+        let _: EmptyResponse = try await send("PUT", "/api/lists/\(list.id)", body: list)
+    }
+
+    func deleteList(id: String) async throws {
+        let _: EmptyResponse = try await send("DELETE", "/api/lists/\(id)", body: Optional<String>.none)
+    }
     func cameras() async throws -> CamerasResponse { try await get("/api/cameras") }
     func cameraEvents() async throws -> CameraEventsResponse { try await get("/api/cameras/events") }
 

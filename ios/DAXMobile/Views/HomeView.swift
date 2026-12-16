@@ -67,7 +67,7 @@ struct HomeView: View {
                     .buttonStyle(.plain)
                 }
 
-                if app.can("app.house"), let home = app.visibleHome { HouseSummaryCard(home: home) }
+                if app.canUseHouse, let home = app.visibleHome, !home.entities.isEmpty { HouseSummaryCard(home: home) }
 
                 if let user = app.me, !app.isOwner, !DemoMode.isOn {
                     Label("Signed in as \(user.fullName)", systemImage: "person.crop.circle")

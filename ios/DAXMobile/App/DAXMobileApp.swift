@@ -82,7 +82,7 @@ struct MainTabView: View {
             NavigationStack { HomeView() }
                 .tabItem { Label("Overview", systemImage: "square.grid.2x2.fill") }
                 .tag(0)
-            if app.can("app.house") || app.can("app.cameras") {
+            if app.canUseHouse || app.can("app.cameras") {
                 NavigationStack { HouseTabView() }
                     .tabItem { Label("House", systemImage: "house.fill") }
                     .tag(1)

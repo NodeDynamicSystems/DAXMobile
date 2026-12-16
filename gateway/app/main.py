@@ -83,10 +83,10 @@ def entity_allowed(user: dict, entity: dict, area_ids: dict[str, str]) -> bool:
     """Doors, locks and covers need their own switch; everything else follows its room."""
     if user.get("role") in ("owner", "admin"):
         return True
+    if entity["domain"] in ("lock", "cover"):      # doors have their own switch, even without app.house
+        return allows(user, f"entity.{entity['entity_id']}")
     if not allows(user, "app.house"):
         return False
-    if entity["domain"] in ("lock", "cover"):
-        return allows(user, f"entity.{entity['entity_id']}")
     area = entity.get("area")
     if area is None:
         return False
@@ -157,8 +157,6 @@ async def tool_home_devices(args: dict) -> list[dict]:
     if args.get("domain"):
         entities = [e for e in entities if e["domain"] == args["domain"]]
     user = me()
-    if not allows(user, "app.house"):
-        return [{"error": "This person doesn't have access to the house."}]
     area_ids = {a["name"]: a["id"] for a in data["areas"]}
     entities = [e for e in entities if entity_allowed(user, e, area_ids)]
     keys = ("entity_id", "name", "state", "area", "device_class", "unit", "brightness_pct",
@@ -395,7 +393,9 @@ def _require_home() -> None:
 @app.get("/api/home", dependencies=[Depends(require_token)])
 async def home_state() -> dict:
     _require_home()
-    need("app.house")
+    user = me()
+    if not allows(user, "app.house") and not any(k.startswith("entity.") and v for k, v in user.get("permissions", {}).items()):
+        raise HTTPException(status_code=403, detail="You don't have access to this.")
     try:
         data = await home.home()
         user = me()

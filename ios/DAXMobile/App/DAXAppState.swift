@@ -254,7 +254,7 @@ final class DAXAppState: ObservableObject {
             summary = nil; nodes = []; guests = []; monitors = []; alerts = []; ops = nil
         }
 
-        if can("app.house") {
+        if canUseHouse {
             do {
                 home = try await client.home()
                 homeError = nil
@@ -658,8 +658,9 @@ final class DAXAppState: ObservableObject {
 
     func canSee(_ entity: HomeEntity) -> Bool {
         guard let user = actingUser, user.role != .owner, user.role != .admin else { return true }
-        guard can("app.house") else { return false }
+        // Doors, locks and the garage have their own switch, so a guest can get just the front door.
         if entity.domain == "lock" || entity.domain == "cover" { return can("entity.\(entity.entityId)") }
+        guard can("app.house") else { return false }
         guard let area = entity.area else { return false }
         let areaID = home?.areas.first { $0.name == area }?.id ?? area
         return can("area.\(areaID)")
@@ -677,6 +678,13 @@ final class DAXAppState: ObservableObject {
     }
 
     var visibleCameras: [FrigateCamera] { cameras.filter(canSee) }
+
+    /// House devices, or at least one door/lock someone was given on its own.
+    var canUseHouse: Bool {
+        if can("app.house") { return true }
+        guard let user = actingUser else { return true }
+        return user.permissions.contains { $0.key.hasPrefix("entity.") && $0.value }
+    }
 
     /// Join a gateway with an invite code (family and friends).
     func join(address: String, code: String) async throws {

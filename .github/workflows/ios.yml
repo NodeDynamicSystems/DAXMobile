@@ -21,7 +21,7 @@ jobs:
   build:
     name: Build (simulator)
     runs-on: macos-26
-    timeout-minutes: 40
+    timeout-minutes: 55
     permissions:
       contents: write   # to publish screenshots to the ci-screenshots branch
     defaults:
@@ -55,7 +55,7 @@ jobs:
 
       - name: Capture screenshots (demo mode)
         if: github.event_name == 'pull_request'   # previews are for pull requests; builds for TestFlight skip them
-        timeout-minutes: 15
+        timeout-minutes: 25
         continue-on-error: true   # a slow simulator must never block a TestFlight build
         run: scripts/screenshots.sh build/DerivedData/Build/Products/Debug-iphonesimulator/DAXMobile.app build/screenshots
 

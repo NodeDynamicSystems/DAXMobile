@@ -59,7 +59,7 @@ struct StatusPage: View {
                 HStack {
                     Text("DAX").font(.headline).foregroundStyle(WatchTheme.accent)
                     Spacer()
-                    if s.demo { Text("DEMO").font(.system(size: 10, weight: .bold)).foregroundStyle(.secondary) }
+                    if s.demo { Text("DEMO").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary).fixedSize() }
                 }
                 Grid(horizontalSpacing: 6, verticalSpacing: 6) {
                     GridRow {

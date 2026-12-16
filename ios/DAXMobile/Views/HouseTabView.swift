@@ -7,7 +7,7 @@ struct HouseTabView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if app.can("app.house") && app.can("app.cameras") {
+            if app.canUseHouse && app.can("app.cameras") {
                 Picker("Show", selection: $segment) {
                     Text("Devices").tag(0)
                     Text("Cameras").tag(1)
@@ -17,7 +17,7 @@ struct HouseTabView: View {
                 .padding(.bottom, 6)
             }
 
-            if app.can("app.house") && (segment == 0 || !app.can("app.cameras")) {
+            if app.canUseHouse && (segment == 0 || !app.can("app.cameras")) {
                 HouseView()
             } else {
                 CamerasView()

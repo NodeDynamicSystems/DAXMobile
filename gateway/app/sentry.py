@@ -195,11 +195,13 @@ class Sentry:
         rows = self._db.execute(sql, ((machine_id, limit) if machine_id else (limit,)))
         return [dict(r) | {"trusted": bool(r["trusted"])} for r in rows]
 
-    def unknown_present(self) -> list[dict]:
-        """The latest event for each device that was plugged in, untrusted, and hasn't been unplugged since."""
+    def unknown_present(self, include_denied: bool = False) -> list[dict]:
+        """Devices plugged in (and not unplugged since) that still need a decision.
+        With include_denied, denied devices that are plugged in are included too."""
         rows = self._db.execute("""
             SELECT e.* FROM events e
             JOIN (SELECT machine_id, device_id, MAX(at) AS at FROM events GROUP BY machine_id, device_id) last
               ON e.machine_id = last.machine_id AND e.device_id = last.device_id AND e.at = last.at
             WHERE e.action IN ('added', 'link_up') ORDER BY e.at DESC""").fetchall()
-        return [dict(r) | {"trusted": False} for r in rows if not self.is_trusted(r["machine_id"], r["device_id"])]
+        wanted = {None, "deny"} if include_denied else {None}
+        return [dict(r) | {"trusted": False} for r in rows if self.decision(r["machine_id"], r["device_id"]) in wanted]

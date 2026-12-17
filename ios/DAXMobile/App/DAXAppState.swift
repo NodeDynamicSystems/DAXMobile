@@ -865,6 +865,9 @@ final class DAXAppState: ObservableObject {
     func decideSentryDevice(machineID: String, deviceID: String, kind: String, description: String?,
                             decision: String, note: String) async -> Bool {
         let note = note.trimmingCharacters(in: .whitespaces)
+        guard case .success = await BiometricAuth.authenticate(
+            reason: decision == "allow" ? "Approve this device" : "Deny this device") else { return false }
+        alerts.removeAll { $0.sentry?.deviceId == deviceID && (machineID == "*" || $0.sentry?.machineId == machineID) }
         if DemoMode.isOn {
             let name = machineID == "*" ? "All machines" : sentry?.machines.first { $0.id == machineID }?.name
             sentryDevices.removeAll { $0.machineId == machineID && $0.deviceId == deviceID }
@@ -881,6 +884,7 @@ final class DAXAppState: ObservableObject {
             try await client.decideSentry(machineID: machineID, deviceID: deviceID, kind: kind, decision: decision,
                                           description: description, note: note.isEmpty ? nil : note)
             await loadSentry(); await loadSentryDevices()
+            await refresh()
             return true
         } catch {
             sentryError = error.localizedDescription

@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DAX Sentry</title>
+<style>
+  :root { color-scheme: dark; --bg:#0b1220; --card:#131c2e; --line:#24314d; --text:#e6ecf7; --muted:#8a97b2; --accent:#4f8cff; --red:#ff5d5d; --green:#3ccf7a; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.45 -apple-system, "Segoe UI", system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:760px; margin:0 auto; padding:32px 20px 60px; }
+  h1 { font-size:22px; margin:0 0 4px; } h2 { font-size:15px; color:var(--muted); font-weight:600; margin:28px 0 10px; text-transform:uppercase; letter-spacing:.04em; }
+  p.sub { color:var(--muted); margin:0 0 20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px 16px; margin-bottom:10px; }
+  .unknown { border-color:rgba(255,93,93,.45); background:rgba(255,93,93,.07); }
+  .row { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  .grow { flex:1; min-width:200px; } .muted { color:var(--muted); font-size:13px; }
+  button { font:inherit; border:0; border-radius:9px; padding:8px 14px; cursor:pointer; color:#fff; background:var(--accent); }
+  button.approve { background:var(--green); color:#06210f; } button.deny { background:var(--red); }
+  button.plain { background:transparent; color:var(--muted); border:1px solid var(--line); }
+  input[type=password], input[type=text] { font:inherit; width:100%; padding:10px 12px; border-radius:9px; border:1px solid var(--line); background:#0e1626; color:var(--text); }
+  label.inline { display:flex; gap:6px; align-items:center; color:var(--muted); font-size:13px; }
+  .dot { width:9px; height:9px; border-radius:50%; display:inline-block; margin-right:6px; }
+  #error { color:var(--red); margin-top:10px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>DAX Sentry</h1>
+  <p class="sub">Approve or deny USB devices and network cables. Decisions are saved on your DAX server.</p>
+
+  <section id="signin" hidden>
+    <div class="card">
+      <p>Paste a key for this computer. Make one on the server with<br>
+        <code>docker compose exec gateway python -m app.admin owner-device "Laptop"</code></p>
+      <input id="key" type="password" placeholder="Device key" autocomplete="off">
+      <div class="row" style="margin-top:10px">
+        <label class="inline"><input id="remember" type="checkbox"> Remember on this computer</label>
+        <span class="grow"></span>
+        <button id="save">Sign in</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="app" hidden>
+    <div class="row"><span class="grow muted" id="updated"></span>
+      <button class="plain" id="refresh">Refresh</button><button class="plain" id="signout">Sign out</button></div>
+    <h2>Waiting for a decision</h2>
+    <div id="pending"></div>
+    <h2>Machines</h2>
+    <div id="machines"></div>
+    <h2>Device database</h2>
+    <div id="database"></div>
+  </section>
+  <div id="error"></div>
+</main>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  let key = sessionStorage.getItem("daxKey") || localStorage.getItem("daxKey") || "";
+
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const when = (t) => new Date(t * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+
+  async function api(path, options = {}) {
+    const res = await fetch(path, { ...options, headers: { "Authorization": "Bearer " + key, "Content-Type": "application/json" } });
+    if (res.status === 401) { signOut(); throw new Error("That key isn't valid (or was signed out)."); }
+    if (res.status === 403) throw new Error("This key can't manage Sentry. Use an owner key.");
+    if (!res.ok) throw new Error("DAX answered " + res.status);
+    return res.json();
+  }
+
+  function signOut() {
+    key = ""; sessionStorage.removeItem("daxKey"); localStorage.removeItem("daxKey");
+    $("app").hidden = true; $("signin").hidden = false;
+  }
+
+  async function load() {
+    $("error").textContent = "";
+    try {
+      const [overview, db] = await Promise.all([api("/api/sentry"), api("/api/sentry/devices")]);
+      $("signin").hidden = true; $("app").hidden = false;
+      $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+      $("pending").innerHTML = overview.unknown.length ? overview.unknown.map((e, i) => `
+        <div class="card unknown"><div class="row">
+          <div class="grow"><strong>${esc(e.description || e.device_id)}</strong>
+            <div class="muted">${e.kind === "usb" ? "USB device" : "Network cable"} on ${esc(e.machine)} · ${when(e.at)}</div></div>
+          <label class="inline"><input type="checkbox" id="all${i}"> All machines</label>
+          <button class="approve" data-i="${i}" data-d="allow">Approve</button>
+          <button class="deny" data-i="${i}" data-d="deny">Deny</button>
+        </div></div>`).join("") : `<div class="card muted">Nothing waiting. Anything new that's plugged in shows up here.</div>`;
+      document.querySelectorAll("#pending button").forEach((b) => b.onclick = () => decide(overview.unknown[b.dataset.i], b.dataset.d, $("all" + b.dataset.i).checked));
+      $("machines").innerHTML = overview.machines.map((m) => `
+        <div class="card"><span class="dot" style="background:${m.online ? "var(--green)" : "var(--red)"}"></span>
+          <strong>${esc(m.name)}</strong> <span class="muted">· ${m.online ? "Watching" : "Not reporting"} · ${m.trusted_count} approved${m.enforce ? " · new USB stays off until approved" : ""}</span></div>`).join("")
+        || `<div class="card muted">No machines yet.</div>`;
+      $("database").innerHTML = db.devices.map((d) => `
+        <div class="card"><span style="color:${d.decision === "allow" ? "var(--green)" : "var(--red)"}">${d.decision === "allow" ? "Approved" : "Denied"}</span>
+          · <strong>${esc(d.description || d.device_id)}</strong> <span class="muted">· ${esc(d.machine)}${d.note ? " · " + esc(d.note) : ""}</span></div>`).join("")
+        || `<div class="card muted">Empty.</div>`;
+    } catch (err) { $("error").textContent = err.message; }
+  }
+
+  async function decide(e, decision, everywhere) {
+    const word = decision === "allow" ? "Approve" : "Deny";
+    if (!confirm(`${word} ${e.description || e.device_id}${everywhere ? " on all machines" : " on " + e.machine}?`)) return;
+    try {
+      await api("/api/sentry/devices", { method: "POST", body: JSON.stringify({
+        machine_id: everywhere ? "*" : e.machine_id, device_id: e.device_id, kind: e.kind,
+        decision, description: e.description }) });
+      load();
+    } catch (err) { $("error").textContent = err.message; }
+  }
+
+  $("save").onclick = () => {
+    key = $("key").value.trim(); $("key").value = "";
+    (($("remember").checked) ? localStorage : sessionStorage).setItem("daxKey", key);
+    load();
+  };
+  $("refresh").onclick = load;
+  $("signout").onclick = signOut;
+  if (key) load(); else $("signin").hidden = false;
+  setInterval(() => { if (key && !document.hidden) load(); }, 10000);
+})();
+</script>
+</body>
+</html>

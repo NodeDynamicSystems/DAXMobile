@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import contextvars
 import logging
 import secrets
@@ -691,6 +692,18 @@ async def sign_out_user(user_id: str) -> dict:
 
 # ---------- DAX Sentry: unknown USB devices and network links ----------
 
+_CONSOLE = os.path.join(os.path.dirname(__file__), "console.html")
+
+
+@app.get("/console", include_in_schema=False)
+async def sentry_console() -> Response:
+    """A small page for approving or denying devices from a laptop browser (signs in with a device key)."""
+    with open(_CONSOLE, encoding="utf-8") as fh:
+        return Response(fh.read(), media_type="text/html", headers={
+            "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                                       "connect-src 'self'; frame-ancestors 'none'",
+            "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
 def require_admin() -> None:
     if me().get("role") not in ("owner", "admin"):
         raise HTTPException(status_code=403, detail="Only the owner or an admin can do this.")
@@ -742,7 +755,7 @@ async def sentry_report(body: SentryReport, x_sentry_key: Optional[str] = Header
         activity.add(None, "DAX Sentry", f"Learned {len(body.inventory)} devices on", machine["name"], None, "Sentry")
         # Carry on: anything denied that was plugged in during learning still alerts below.
 
-    flagged = {(e["machine_id"], e["device_id"]) for e in sentry.unknown_present()}
+    flagged = {(e["machine_id"], e["device_id"]) for e in sentry.unknown_present(include_denied=True)}
     for event in body.events:
         trusted = sentry.is_trusted(machine["id"], event.id)
         if event.action in ("added", "link_up") and not trusted:
@@ -846,12 +859,9 @@ async def sentry_decide(body: DecisionIn) -> dict:
     if body.machine_id != Sentry.ANY and not sentry.machine(body.machine_id):
         raise HTTPException(status_code=404, detail="No such machine.")
     sentry.decide(body.machine_id, body.device_id, body.kind, body.description, body.decision, body.note)
-    if body.decision == "allow":
-        if body.machine_id == Sentry.ANY:
-            for m in sentry.machines():
-                alerts.resolve(f"sentry:{m['id']}:{body.device_id}")
-        else:
-            alerts.resolve(f"sentry:{body.machine_id}:{body.device_id}")
+    # Either answer settles the alert; a denied device alerts again if it's plugged in again.
+    for m in (sentry.machines() if body.machine_id == Sentry.ANY else [{"id": body.machine_id}]):
+        alerts.resolve(f"sentry:{m['id']}:{body.device_id}")
     where = "all machines" if body.machine_id == Sentry.ANY else sentry.machine(body.machine_id)["name"]
     audit(("Approved" if body.decision == "allow" else "Denied") + " a device on", where, body.description)
     return {"ok": True}

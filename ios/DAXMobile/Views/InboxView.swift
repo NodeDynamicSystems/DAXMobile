@@ -32,6 +32,7 @@ struct InboxResponse: Decodable {
 struct InboxView: View {
     @EnvironmentObject var app: DAXAppState
     @State private var segment = DemoMode.screen == "lists" || DemoMode.screen == "list" ? 1 : DemoMode.screen == "alerts" ? 2 : 0
+    @State private var deciding: SentryEventItem?
     @State private var showAcknowledged = false
 
     private var unreadMessages: [InboxItem] { app.inbox.filter { !$0.read }.sorted { $0.createdAt > $1.createdAt } }
@@ -139,6 +140,15 @@ struct InboxView: View {
             }
             ForEach(shown) { alert in
                 AlertRow(alert: alert)
+                    .overlay(alignment: .bottomTrailing) {
+                        if alert.sentryEvent != nil && !alert.acknowledged {
+                            Text("Approve or deny").font(.caption2.bold()).foregroundStyle(.red)
+                                .padding(.horizontal, 8).padding(.vertical, 3)
+                                .background(Color.red.opacity(0.15), in: Capsule()).padding(8)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture { if let event = alert.sentryEvent, !alert.acknowledged { deciding = event } }
                     .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
                     .listRowBackground(Color.clear)
                     .swipeActions {
@@ -160,6 +170,9 @@ struct InboxView: View {
             }
         }
         .scrollContentBackground(.hidden)
+        .sheet(item: $deciding) { event in
+            NavigationStack { SentryDecisionView(event: event) }.presentationDetents([.medium, .large])
+        }
     }
 }
 

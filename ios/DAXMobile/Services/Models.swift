@@ -80,6 +80,24 @@ struct DAXAlert: Decodable, Identifiable, Hashable {
     let source: String
     let createdAt: Date
     let acknowledged: Bool
+    var sentry: SentryRef? = nil
+
+    /// The device a Sentry alert is about, so the alert can open Approve / Deny.
+    struct SentryRef: Decodable, Hashable {
+        let machineId: String
+        let deviceId: String
+    }
+
+    /// The decision screen's view of this alert.
+    var sentryEvent: SentryEventItem? {
+        guard let sentry else { return nil }
+        let machine = title.components(separatedBy: " on ").last
+        let description = message.components(separatedBy: ". If this").first
+        return SentryEventItem(id: id, machineId: sentry.machineId, at: createdAt,
+                               kind: sentry.deviceId.hasPrefix("usb:") ? "usb" : "net",
+                               action: sentry.deviceId.hasPrefix("usb:") ? "added" : "link_up",
+                               deviceId: sentry.deviceId, description: description, trusted: false, machine: machine)
+    }
 }
 
 struct AlertsResponse: Decodable {

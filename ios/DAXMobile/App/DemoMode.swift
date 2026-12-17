@@ -65,6 +65,10 @@ enum DemoMode {
 
     static var alerts: [DAXAlert] {
         [
+            DAXAlert(id: "s1", severity: "critical", title: "Unknown USB device on pve-r720",
+                     message: "SanDisk Cruzer Blade (port 1-1.2). If this wasn't you, check pve-r720 now.",
+                     source: "DAX Sentry", createdAt: Date().addingTimeInterval(-3 * 60), acknowledged: false,
+                     sentry: .init(machineId: "r720", deviceId: "usb:0781:5567:4C530001")),
             DAXAlert(id: "a1", severity: "critical", title: "Frigate NVR is down",
                      message: "connect ECONNREFUSED 10.0.0.23:5000", source: "Uptime Kuma",
                      createdAt: Date().addingTimeInterval(-11 * 60), acknowledged: false),

@@ -11,7 +11,14 @@ about any machine whose agent stops reporting.
      `.\install-windows.ps1 -Gateway https://YOUR-GATEWAY -Key sentry_KEY`
 3. The first report teaches DAX what's normally connected (learning mode). After that, anything new alerts you.
 
-**Device database** (Systems › Sentry › Devices): every device is **Approved** or **Denied**, either on
+**Approve or deny from anywhere.** The decisions live in the database on your DAX server:
+- **Phone:** tap the alert (Face ID), or Systems › Sentry.
+- **Laptop:** open `https://YOUR-GATEWAY/console`. Sign in once with a key made on the server:
+  `docker compose exec gateway python -m app.admin owner-device "Laptop"` (sign it out any time in Settings › Signed-in devices).
+- **Server terminal:** `docker compose exec -it gateway python -m app.admin sentry` walks through waiting
+  devices; also `sentry pending`, `sentry approve 1 [--all-machines] [note]`, `sentry deny 1 ...`, `sentry list`.
+
+**Device database** (Systems › Sentry › Device database): every device is **Approved** or **Denied**, either on
 one machine or on all machines (handy for your own keyboard, YubiKey or USB drive). Tap an alert to
 approve or deny what was plugged in. A deny always alerts, even in learning mode.
 

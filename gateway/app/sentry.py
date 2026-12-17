@@ -65,7 +65,9 @@ class Sentry:
         """Add a machine. Returns it and its agent key (shown once)."""
         key = "sentry_" + secrets.token_urlsafe(32)
         machine = {"id": uuid.uuid4().hex[:10], "name": name.strip()[:60] or "Machine", "created_at": time.time()}
-        self._db.execute("INSERT INTO machines (id, name, key_hash, created_at) VALUES (?,?,?,?)",
+        # Blocking is on from the start: learning approves what's connected now, and anything
+        # plugged in later stays switched off until you approve it.
+        self._db.execute("INSERT INTO machines (id, name, key_hash, created_at, enforce) VALUES (?,?,?,?,1)",
                          (machine["id"], machine["name"], _hash(key), machine["created_at"]))
         self._db.commit()
         return self.machine(machine["id"]), key
@@ -175,6 +177,10 @@ class Sentry:
             if d == "deny" or (enforce and d is None):
                 out.append(device_id)
         return out
+
+    def to_allow(self, machine_id: str, devices: list[tuple[str, str]]) -> list[str]:
+        """Approved USB devices the agent should make sure are switched on (e.g. just approved)."""
+        return [d for k, d in devices if k == "usb" and self.decision(machine_id, d) == "allow"]
 
     def record(self, machine_id: str, kind: str, action: str, device_id: str, description: str, trusted: bool) -> dict:
         event = {"id": uuid.uuid4().hex[:12], "machine_id": machine_id, "at": time.time(), "kind": kind,

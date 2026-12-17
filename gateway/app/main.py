@@ -758,7 +758,9 @@ async def sentry_report(body: SentryReport, x_sentry_key: Optional[str] = Header
         if (machine["id"], d.id) not in flagged and not sentry.is_trusted(machine["id"], d.id):
             await _sentry_unknown(machine, d.kind, d.id, d.description, "added" if d.kind == "usb" else "link_up")
     present = [(e.kind, e.id) for e in body.events if e.action == "added"] + [(d.kind, d.id) for d in body.inventory or []]
-    return {"ok": True, "block": sentry.to_block(machine["id"], present)}
+    current = sentry.machine(machine["id"]) or machine
+    return {"ok": True, "block": sentry.to_block(machine["id"], present),
+            "allow": sentry.to_allow(machine["id"], present), "enforce": bool(current["enforce"])}
 
 
 @app.get("/api/sentry", dependencies=[Depends(require_token)])
@@ -810,7 +812,7 @@ async def sentry_learn(machine_id: str, body: LearnIn) -> dict:
 
 @app.post("/api/sentry/machines/{machine_id}/enforce", dependencies=[Depends(require_token)])
 async def sentry_enforce(machine_id: str, body: LearnIn) -> dict:
-    """With enforcement on, the agent switches off USB devices that aren't approved (denied ones always)."""
+    """Blocking (on by default): USB devices stay switched off until approved; denied ones always stay off."""
     require_owner()
     machine = sentry.machine(machine_id)
     if not machine:

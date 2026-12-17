@@ -8,6 +8,7 @@ ExecStart=/usr/bin/python3 /usr/local/bin/dax_sentry.py
 Restart=always
 RestartSec=5
 # Read-only view of the system is all it needs.
+StateDirectory=dax-sentry
 ProtectSystem=strict
 ProtectHome=true
 NoNewPrivileges=true

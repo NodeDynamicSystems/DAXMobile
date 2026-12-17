@@ -21,8 +21,11 @@ import time
 import urllib.request
 
 CONFIG = os.environ.get("DAX_SENTRY_CONFIG", "/etc/dax-sentry.conf")
+ALLOWED_CACHE = os.environ.get("DAX_SENTRY_CACHE", "/var/lib/dax-sentry/allowed.json")
 POLL = 2
 HEARTBEAT = 60
+WAITING_HEARTBEAT = 5        # while a device is switched off waiting for your decision, check in often
+blocked: set[str] = set()
 
 
 def load_config() -> dict:
@@ -85,8 +88,7 @@ def snapshot() -> dict[str, tuple[str, str]]:
     return snap
 
 
-def block(ids: list[str]) -> None:
-    """Switch off USB devices DAX says aren't allowed (Linux USB authorization)."""
+def _usb_paths() -> dict[str, str]:
     ports = {}
     base = "/sys/bus/usb/devices"
     for name in os.listdir(base) if os.path.isdir(base) else []:
@@ -95,15 +97,59 @@ def block(ids: list[str]) -> None:
         path = os.path.join(base, name)
         vid, pid, serial = _read(f"{path}/idVendor"), _read(f"{path}/idProduct"), _read(f"{path}/serial")
         ports[f"usb:{vid}:{pid}:{serial or 'port-' + name}"] = path
+    return ports
+
+
+def authorize(ids: list[str], on: bool) -> None:
+    """Switch USB devices off (waiting for a decision, or denied) or back on (approved)."""
+    ports = _usb_paths()
     for ident in ids:
         path = ports.get(ident)
-        if path:
+        if not path or _read(f"{path}/authorized") == ("1" if on else "0"):
+            if on:
+                blocked.discard(ident)
+            continue
+        try:
+            with open(f"{path}/authorized", "w") as fh:
+                fh.write("1" if on else "0")
+            (blocked.discard if on else blocked.add)(ident)
+            print(f"{'allowed' if on else 'blocked'} {ident}", flush=True)
+        except OSError as exc:
+            print(f"couldn't change {ident}: {exc}", file=sys.stderr, flush=True)
+
+
+def set_default_authorization(on: bool) -> None:
+    """With blocking on, the kernel keeps every newly plugged USB device switched off until
+    this agent switches it on, so nothing (not even a fake keyboard) works before approval."""
+    base = "/sys/bus/usb/devices"
+    for name in os.listdir(base) if os.path.isdir(base) else []:
+        path = f"{base}/{name}/authorized_default"
+        if name.startswith("usb") and os.path.exists(path) and _read(path) != ("1" if on else "0"):
             try:
-                with open(f"{path}/authorized", "w") as fh:
-                    fh.write("0")
-                print(f"blocked {ident}", flush=True)
+                with open(path, "w") as fh:
+                    fh.write("1" if on else "0")
             except OSError as exc:
-                print(f"couldn't block {ident}: {exc}", file=sys.stderr, flush=True)
+                print(f"couldn't set default on {name}: {exc}", file=sys.stderr, flush=True)
+
+
+def load_allowed() -> set[str]:
+    try:
+        with open(ALLOWED_CACHE) as fh:
+            return set(json.load(fh))
+    except (OSError, ValueError):
+        return set()
+
+
+def save_allowed(ids: set[str]) -> None:
+    try:
+        os.makedirs(os.path.dirname(ALLOWED_CACHE), exist_ok=True)
+        with open(ALLOWED_CACHE, "w") as fh:
+            json.dump(sorted(ids), fh)
+    except OSError:
+        pass
+
+
+allowed = load_allowed()     # approved devices, remembered so they work even if DAX is unreachable
 
 
 def send(cfg: dict, body: dict) -> bool:
@@ -116,8 +162,16 @@ def send(cfg: dict, body: dict) -> bool:
             if resp.status != 200:
                 return False
             reply = json.loads(resp.read() or b"{}")
-            if reply.get("block"):
-                block(reply["block"])
+            authorize(reply.get("block") or [], on=False)
+            authorize(reply.get("allow") or [], on=True)
+            if "enforce" in reply:
+                set_default_authorization(not reply["enforce"])
+            new_allowed = allowed | set(reply.get("allow") or [])
+            new_allowed -= set(reply.get("block") or [])
+            if new_allowed != allowed:
+                allowed.clear()
+                allowed.update(new_allowed)
+                save_allowed(allowed)
             return True
     except Exception as exc:                                  # keep running; retry next round
         print(f"report failed: {exc}", file=sys.stderr, flush=True)
@@ -135,6 +189,8 @@ def main() -> None:
     while True:
         time.sleep(POLL)
         current = snapshot()
+        # Devices approved before switch on straight away, even when DAX can't be reached.
+        authorize([i for i in current if i not in previous and i in allowed], on=True)
         for ident_, (kind, desc) in current.items():
             if ident_ not in previous:
                 pending.append({"kind": kind, "id": ident_, "description": desc,
@@ -144,7 +200,7 @@ def main() -> None:
                 pending.append({"kind": kind, "id": ident_, "description": desc,
                                 "action": "removed" if kind == "usb" else "link_down"})
         previous = current
-        if pending or time.time() - last_beat >= HEARTBEAT:
+        if pending or time.time() - last_beat >= (WAITING_HEARTBEAT if blocked else HEARTBEAT):
             body = {"platform": ident, "events": pending}
             if not pending:
                 body["inventory"] = inventory(current)        # the heartbeat carries the full picture

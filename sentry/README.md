@@ -15,9 +15,17 @@ about any machine whose agent stops reporting.
 one machine or on all machines (handy for your own keyboard, YubiKey or USB drive). Tap an alert to
 approve or deny what was plugged in. A deny always alerts, even in learning mode.
 
-**Blocking** (per machine, off by default): DAX tells the agent to switch off denied USB devices, and
-with "Block unknown USB" on, anything not approved. Turn it on only after learning, so your own
-keyboard and mouse are approved first. Network cables can't be blocked this way; they always alert.
+**Blocking** (on by default, per machine): a USB device that isn't approved is switched off the moment
+it's plugged in, and stays off until you decide on your phone. Approve it and it switches on within a
+few seconds; deny it and it stays off (on every machine with blocking on). Learning approves what's
+connected at install, so your keyboard and mouse keep working.
+
+On Linux, new USB devices never get a chance to work before approval: the kernel keeps them off
+until the agent switches them on. Approved devices are remembered on the machine, so they still
+work if DAX is down. On Windows a device can be active for a few seconds before it's switched off.
+If you ever lock yourself out of a server, use the iDRAC console (its virtual keyboard is approved
+during learning) or turn blocking off from your phone. Network cables can't be blocked this
+way; they always alert.
 
 Limits: an agent sees what its own machine sees. Someone unplugging one of your cables and plugging
 their laptop into the same switch port looks like a short link drop; the Omada integration (new

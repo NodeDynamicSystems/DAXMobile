@@ -31,10 +31,17 @@ function Send-Report($body) {
         $reply = Invoke-RestMethod -Uri $Uri -Method Post -ContentType 'application/json' -TimeoutSec 15 `
             -Headers @{ 'X-Sentry-Key' = $Config.key } -Body ($body | ConvertTo-Json -Depth 5 -Compress)
         foreach ($id in @($reply.block)) {
-            # DAX says this USB device isn't allowed here: switch it off.
-            if ($id -like 'usb:*') {
-                try { Disable-PnpDevice -InstanceId $id.Substring(4) -Confirm:$false -ErrorAction Stop }
+            # Not approved (yet), or denied: keep it switched off.
+            if ($id -like 'usb:*' -and -not $script:Blocked.Contains($id)) {
+                try { Disable-PnpDevice -InstanceId $id.Substring(4) -Confirm:$false -ErrorAction Stop; [void]$script:Blocked.Add($id) }
                 catch { Write-Warning "couldn't block ${id}: $($_.Exception.Message)" }
+            }
+        }
+        foreach ($id in @($reply.allow)) {
+            # Approved: switch it back on if we turned it off.
+            if ($script:Blocked.Contains($id)) {
+                try { Enable-PnpDevice -InstanceId $id.Substring(4) -Confirm:$false -ErrorAction Stop; [void]$script:Blocked.Remove($id) }
+                catch { Write-Warning "couldn't allow ${id}: $($_.Exception.Message)" }
             }
         }
         return $true
@@ -48,6 +55,7 @@ function To-Inventory($snap) {
     @($snap.GetEnumerator() | ForEach-Object { @{ kind = $_.Value.kind; id = $_.Key; description = $_.Value.description } })
 }
 
+$script:Blocked = New-Object 'System.Collections.Generic.HashSet[string]'
 $previous = Get-Snapshot
 Send-Report @{ platform = $Platform; inventory = (To-Inventory $previous); events = @() } | Out-Null
 $lastBeat = Get-Date
@@ -69,7 +77,8 @@ while ($true) {
         }
     }
     $previous = $current
-    if ($pending.Count -gt 0 -or ((Get-Date) - $lastBeat).TotalSeconds -ge 60) {
+    $beat = $(if ($script:Blocked.Count -gt 0) { 5 } else { 60 })   # check in often while waiting for a decision
+    if ($pending.Count -gt 0 -or ((Get-Date) - $lastBeat).TotalSeconds -ge $beat) {
         $body = @{ platform = $Platform; events = @($pending) }
         if ($pending.Count -eq 0) { $body.inventory = To-Inventory $current }
         if (Send-Report $body) { $pending.Clear(); $lastBeat = Get-Date }

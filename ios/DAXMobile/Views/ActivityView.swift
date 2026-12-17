@@ -108,7 +108,7 @@ struct ActivityView: View {
                                 .foregroundStyle(DAXTheme.accent)
                                 .frame(width: 24)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text("\(Text(event.userName).bold()) \(event.action.lowercasedFirst) \(event.target)")
+                                Text("\(Text(event.userName).bold()) \(event.action.lowercasedFirst)\(event.target == "Home" && event.action.lowercased().hasSuffix("home") ? "" : " " + event.target)")
                                 HStack(spacing: 6) {
                                     Text(event.at, style: .time)
                                     if event.via.hasPrefix("DAX") {

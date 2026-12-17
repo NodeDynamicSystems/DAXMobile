@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import contextvars
 import logging
 import secrets
@@ -9,12 +10,16 @@ import time
 import uuid
 from typing import Any, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 from . import config
-from .accounts import OWNER_ID, Accounts, allows, is_owner, public_user, within_schedule
+from .accounts import EMERGENCY_SIGNOUT, MANAGE_PEOPLE, OWNER_ID, Accounts, allows, is_owner, public_user, within_schedule
+from .activity import ActivityLog, Presence
+from .backups import Backups
+from .sentry import Sentry
+from .errands import ERRAND_TOOLS, PLACE_NAMES, Errands, decision_prompt, make_errand_tools, parse_decision
 from .alerts import AlertStore
 from .extras import DashboardFeeds, FrigateClient, Inbox, load_links
 from .lists import LIST_TOOLS, ListStore, make_list_tools
@@ -22,7 +27,7 @@ from .assistant import HOME_TOOLS, TOOLS, Assistant
 from .homeassistant import ACTIONS, SENSITIVE, HomeAssistantClient, describe
 from .infra import KumaClient, ProxmoxClient
 
-VERSION = "0.5.0"
+VERSION = "0.7.0"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("dax")
@@ -38,6 +43,21 @@ frigate = FrigateClient(settings)
 list_store = ListStore(settings)
 accounts = Accounts(settings)
 current_user: contextvars.ContextVar[dict] = contextvars.ContextVar("current_user")
+current_device: contextvars.ContextVar[str] = contextvars.ContextVar("current_device", default="")
+acting_via: contextvars.ContextVar[str] = contextvars.ContextVar("acting_via", default="app")
+activity = ActivityLog(settings)
+presence = Presence(settings)
+
+
+def _name(user: dict) -> str:
+    return (f"{user.get('first_name', '')} {user.get('last_name', '')}".strip()
+            or ("Owner" if user.get("role") == "owner" else "Someone"))
+
+
+def audit(action: str, target: str, detail: str | None = None, user: dict | None = None) -> None:
+    """Record who did what. Requests from Ask DAX are marked as done via DAX."""
+    user = user or current_user.get(None) or {"id": None, "first_name": "System"}
+    activity.add(user.get("id"), _name(user), action, target, detail, acting_via.get())
 
 # Device changes requested by Ask DAX wait here until the owner confirms them in the app.
 PENDING_TTL = 300
@@ -54,6 +74,7 @@ async def require_token(creds: Optional[HTTPAuthorizationCredentials] = Depends(
     if user is None:
         raise HTTPException(status_code=401, detail="invalid token")
     current_user.set(user)
+    current_device.set("master" if accounts.is_master(creds.credentials) else accounts.device_id(creds.credentials))
     return user
 
 
@@ -68,7 +89,23 @@ def need(resource: str) -> None:
 
 def require_owner() -> None:
     if not is_owner(me()):
-        raise HTTPException(status_code=403, detail="Only the owner can manage people.")
+        raise HTTPException(status_code=403, detail="Only the owner can do this.")
+
+
+def can_manage_people(user: dict) -> bool:
+    """The owner, and admins the owner has given 'Manage people'."""
+    return is_owner(user) or (user.get("role") == "admin" and bool(user.get("permissions", {}).get(MANAGE_PEOPLE)))
+
+
+def require_people_manager(target_id: str | None = None) -> None:
+    """People managers may look after members, guests and custom roles. Only the owner manages admins."""
+    user = me()
+    if not can_manage_people(user):
+        raise HTTPException(status_code=403, detail="You can't manage people.")
+    if target_id and not is_owner(user):
+        target = accounts.get(target_id)
+        if target and target.get("role") in ("owner", "admin") and target_id != user["id"]:
+            raise HTTPException(status_code=403, detail="Only the owner can change admins.")
 
 
 async def home_area_ids() -> dict[str, str]:
@@ -285,7 +322,12 @@ def _lists_tool(fn):
     return wrapped
 
 
-tools.update({name: _lists_tool(fn) for name, fn in make_list_tools(list_store).items()})
+tools.update({name: _lists_tool(fn) for name, fn in make_list_tools(list_store, lambda: me()["id"]).items()})
+errands = Errands(settings)
+tools.update(make_errand_tools(errands, lambda: me()["id"]))
+specs += ERRAND_TOOLS
+backups = Backups(settings.data_dir, settings.backup_dir, settings.backup_keep)
+sentry = Sentry(settings)
 if frigate.enabled:
     tools["list_camera_detections"] = tool_camera_detections
     specs += CAMERA_TOOLS
@@ -351,6 +393,7 @@ async def unack_alert(alert_id: str) -> dict:
     need("app.systems")
     if not alerts.unacknowledge(alert_id):
         raise HTTPException(status_code=404, detail="no such alert")
+    audit("Reopened alert", alert_id)
     return {"ok": True}
 
 
@@ -359,6 +402,7 @@ async def ack_alert(alert_id: str) -> dict:
     need("app.systems")
     if not alerts.acknowledge(alert_id):
         raise HTTPException(status_code=404, detail="no such alert")
+    audit("Acknowledged alert", alert_id)
     return {"ok": True}
 
 
@@ -377,6 +421,7 @@ async def chat(body: ChatIn) -> dict:
     need("app.askdax")
     collected: list[dict] = []
     _chat_pending.set(collected)
+    acting_via.set("DAX")
     user = me()
     body.context["speaker"] = f"{user.get('first_name', '')} {user.get('last_name', '')}".strip()
     body.context["speaker_is_owner"] = is_owner(user)
@@ -449,6 +494,7 @@ async def confirm_action(action_id: str) -> dict:
         pending_actions.pop(action_id, None)
         raise HTTPException(status_code=410, detail="That request has expired. Ask again.")
     pending_actions.pop(action_id, None)
+    acting_via.set("DAX, confirmed")
     return await _perform(item["entity_id"], item["action"], item["value"])
 
 
@@ -468,6 +514,8 @@ async def _perform(entity_id: str, action: str, value: Optional[float]) -> dict:
         log.exception("home action failed")
         raise HTTPException(status_code=502, detail=f"Home Assistant error: {exc.__class__.__name__}")
     log.info("home action %s %s %s", action, entity_id, value if value is not None else "")
+    from .homeassistant import describe as _describe
+    audit(_describe(entity, entity_id, action, value), entity.get("name", entity_id) if entity else entity_id)
     return {"ok": True, "entity": entity}
 
 
@@ -531,7 +579,26 @@ async def inbox_delete(item_id: str) -> dict:
 @app.get("/api/me", dependencies=[Depends(require_token)])
 async def get_me() -> dict:
     user = me()
-    return {"user": public_user(user), "is_owner": is_owner(user), "within_schedule": within_schedule(user)}
+    return {"user": public_user(user), "is_owner": is_owner(user), "within_schedule": within_schedule(user),
+            "can_manage_people": can_manage_people(user), "using_master_key": current_device.get() == "master",
+            "can_emergency_signout": user.get("role") == "admin" and bool(user.get("permissions", {}).get(EMERGENCY_SIGNOUT))}
+
+
+class OwnerDeviceIn(BaseModel):
+    device_name: str = Field(default="iPhone", max_length=80)
+
+
+@app.post("/api/auth/owner-device", dependencies=[Depends(require_token)])
+async def owner_device(body: OwnerDeviceIn) -> dict:
+    """Swap the master key for a device key. The app does this straight after pairing, so the
+    master key is never kept on a phone and every owner device can be signed out on its own."""
+    if current_device.get() != "master":
+        raise HTTPException(status_code=403, detail="Use the master key for this.")
+    token = accounts.issue_device(OWNER_ID, body.device_name)
+    audit("Paired an owner device", body.device_name)
+    await alerts.push("New owner device", f"{body.device_name} was paired as the owner. If this wasn't you, "
+                      "change DAX_API_TOKEN on the server now.", "warning")
+    return {"token": token}
 
 
 class RedeemIn(BaseModel):
@@ -548,49 +615,550 @@ async def redeem(body: RedeemIn) -> dict:
         raise HTTPException(status_code=401, detail="That invite code is wrong, used or expired.")
     token, user = result
     log.info("invite redeemed for %s %s on %s", user["first_name"], user["last_name"], body.device_name)
+    audit("Signed in on a new device", body.device_name, user=user)
     return {"token": token, "user": public_user(user)}
 
 
 @app.get("/api/users", dependencies=[Depends(require_token)])
 async def list_users() -> dict:
-    require_owner()
+    require_people_manager()
     return {"users": [public_user(u) for u in accounts.all()]}
 
 
 @app.put("/api/users/{user_id}", dependencies=[Depends(require_token)])
 async def save_user(user_id: str, request: Request) -> dict:
-    require_owner()
+    require_people_manager(user_id)
     data = await request.json()
     if not isinstance(data, dict):
         raise HTTPException(status_code=400, detail="expected a person")
     data["id"] = user_id
-    return public_user(accounts.save(data))
+    existing = accounts.get(user_id) or {}
+    if "deletion" not in data:
+        data["deletion"] = existing.get("deletion")
+    if not is_owner(me()):
+        # Managers can't make admins or hand out "Manage people", and can't change their own access.
+        if user_id == me()["id"]:
+            raise HTTPException(status_code=403, detail="Ask the owner to change your own access.")
+        if data.get("role") in ("owner", "admin"):
+            raise HTTPException(status_code=403, detail="Only the owner can make someone an admin.")
+        perms = data.get("permissions") if isinstance(data.get("permissions"), dict) else {}
+        perms[MANAGE_PEOPLE] = bool(existing.get("permissions", {}).get(MANAGE_PEOPLE))
+        perms[EMERGENCY_SIGNOUT] = bool(existing.get("permissions", {}).get(EMERGENCY_SIGNOUT))
+        data["permissions"] = perms
+        data["deletion"] = existing.get("deletion")
+    saved = accounts.save(data)
+    audit("Updated access for", _name(saved))
+    return public_user(saved)
 
 
 @app.delete("/api/users/{user_id}", dependencies=[Depends(require_token)])
 async def delete_user(user_id: str) -> dict:
-    require_owner()
-    try:
-        accounts.delete(user_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+    """Removing someone ends their access now. Their data is kept for 180 days (or longer on hold)."""
+    require_people_manager(user_id)
+    if user_id == me()["id"]:
+        raise HTTPException(status_code=400, detail="Use 'Delete my data' to leave.")
+    person = accounts.get(user_id)
+    if person is None:
+        raise HTTPException(status_code=404, detail="No such person.")
+    if is_owner(person):
+        raise HTTPException(status_code=400, detail="The owner can't be removed.")
+    person["active"] = False
+    person["deletion"] = person.get("deletion") or {"requested_at": time.time()}
+    accounts.save(person)
+    accounts.revoke_devices(user_id)
+    audit("Removed", _name(person))
     return {"ok": True}
 
 
 @app.post("/api/users/{user_id}/invite", dependencies=[Depends(require_token)])
 async def invite_user(user_id: str) -> dict:
-    require_owner()
+    require_people_manager(user_id)
     try:
-        return accounts.create_invite(user_id)
+        invite = accounts.create_invite(user_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    audit("Created an invite for", _name(accounts.get(user_id) or {}))
+    return invite
 
 
 @app.post("/api/users/{user_id}/signout", dependencies=[Depends(require_token)])
 async def sign_out_user(user_id: str) -> dict:
     """Sign the person out on every device (they'll need a new invite)."""
+    require_people_manager(user_id)
+    removed = accounts.revoke_devices(user_id)
+    audit("Signed out everywhere", _name(accounts.get(user_id) or {}))
+    return {"devices_removed": removed}
+
+
+# ---------- DAX Sentry: unknown USB devices and network links ----------
+
+_CONSOLE = os.path.join(os.path.dirname(__file__), "console.html")
+
+
+@app.get("/console", include_in_schema=False)
+async def sentry_console() -> Response:
+    """A small page for approving or denying devices from a laptop browser (signs in with a device key)."""
+    with open(_CONSOLE, encoding="utf-8") as fh:
+        return Response(fh.read(), media_type="text/html", headers={
+            "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                                       "connect-src 'self'; frame-ancestors 'none'",
+            "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+def require_admin() -> None:
+    if me().get("role") not in ("owner", "admin"):
+        raise HTTPException(status_code=403, detail="Only the owner or an admin can do this.")
+
+
+class SentryDevice(BaseModel):
+    kind: str = Field(pattern="^(usb|net)$")
+    id: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=200)
+
+
+class SentryEvent(SentryDevice):
+    action: str = Field(pattern="^(added|removed|link_up|link_down)$")
+
+
+class SentryReport(BaseModel):
+    platform: Optional[str] = Field(default=None, max_length=40)
+    inventory: Optional[list[SentryDevice]] = Field(default=None, max_length=500)
+    events: list[SentryEvent] = Field(default_factory=list, max_length=200)
+
+
+async def _sentry_unknown(machine: dict, kind: str, device_id: str, description: str, action: str) -> None:
+    sentry.record(machine["id"], kind, action, device_id, description, trusted=False)
+    what = "USB device" if kind == "usb" else "network connection"
+    denied = sentry.decision(machine["id"], device_id) == "deny"
+    title = f"{'Denied' if denied else 'Unknown'} {what} on {machine['name']}"
+    await alerts.raise_alert("critical", title, f"{description or device_id}. If this wasn't you, check "
+                             f"{machine['name']} now. You can trust it in Systems › Sentry.", "DAX Sentry",
+                             dedupe_key=f"sentry:{machine['id']}:{device_id}")
+    activity.add(None, "DAX Sentry", "Spotted an unknown " + what + " on", machine["name"], description, "Sentry")
+
+
+@app.post("/api/sentry/report")
+async def sentry_report(body: SentryReport, x_sentry_key: Optional[str] = Header(default=None)) -> dict:
+    """Agents report here with their own key (X-Sentry-Key): an inventory on start and every
+    minute (also the heartbeat), and events as they happen."""
+    machine = sentry.machine_for_key(x_sentry_key or "")
+    if machine is None:
+        raise HTTPException(status_code=401, detail="unknown sentry key")
+    if sentry.seen(machine["id"], body.platform):
+        alerts.resolve(f"sentry-silent:{machine['id']}")
+        await alerts.raise_alert("info", f"Sentry on {machine['name']} is reporting again", "", "DAX Sentry")
+
+    if body.inventory is not None and machine["learning"]:
+        for d in body.inventory:
+            if sentry.decision(machine["id"], d.id) is None:      # learning never overrides a deny
+                sentry.trust(machine["id"], d.id, d.kind, d.description)
+        sentry.set_learning(machine["id"], False)
+        activity.add(None, "DAX Sentry", f"Learned {len(body.inventory)} devices on", machine["name"], None, "Sentry")
+        # Carry on: anything denied that was plugged in during learning still alerts below.
+
+    flagged = {(e["machine_id"], e["device_id"]) for e in sentry.unknown_present(include_denied=True)}
+    for event in body.events:
+        trusted = sentry.is_trusted(machine["id"], event.id)
+        if event.action in ("added", "link_up") and not trusted:
+            await _sentry_unknown(machine, event.kind, event.id, event.description, event.action)
+            flagged.add((machine["id"], event.id))
+        else:
+            sentry.record(machine["id"], event.kind, event.action, event.id, event.description, trusted)
+            if not trusted and event.action in ("removed", "link_down"):
+                flagged.discard((machine["id"], event.id))
+                await alerts.push(f"Unknown device removed from {machine['name']}", event.description or event.id)
+    # Anything untrusted that's present but was never reported (e.g. plugged in while the agent was down).
+    for d in body.inventory or []:
+        if (machine["id"], d.id) not in flagged and not sentry.is_trusted(machine["id"], d.id):
+            await _sentry_unknown(machine, d.kind, d.id, d.description, "added" if d.kind == "usb" else "link_up")
+    present = [(e.kind, e.id) for e in body.events if e.action == "added"] + [(d.kind, d.id) for d in body.inventory or []]
+    current = sentry.machine(machine["id"]) or machine
+    return {"ok": True, "block": sentry.to_block(machine["id"], present),
+            "allow": sentry.to_allow(machine["id"], present), "enforce": bool(current["enforce"])}
+
+
+@app.get("/api/sentry", dependencies=[Depends(require_token)])
+async def sentry_overview() -> dict:
+    require_admin()
+    names = {m["id"]: m["name"] for m in sentry.machines()}
+    events = [e | {"machine": names.get(e["machine_id"], "?")} for e in sentry.events(60)]
+    unknown = [e | {"machine": names.get(e["machine_id"], "?")} for e in sentry.unknown_present()]
+    return {"machines": sentry.machines(), "unknown": unknown, "events": events}
+
+
+class EnrollIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+
+
+@app.post("/api/sentry/machines", dependencies=[Depends(require_token)])
+async def sentry_enroll(body: EnrollIn) -> dict:
     require_owner()
-    return {"devices_removed": accounts.revoke_devices(user_id)}
+    machine, key = sentry.enroll(body.name)
+    audit("Added a Sentry machine", machine["name"])
+    return {"machine": machine, "key": key}
+
+
+@app.delete("/api/sentry/machines/{machine_id}", dependencies=[Depends(require_token)])
+async def sentry_remove(machine_id: str) -> dict:
+    require_owner()
+    machine = sentry.machine(machine_id)
+    if not machine or not sentry.remove(machine_id):
+        raise HTTPException(status_code=404, detail="No such machine.")
+    audit("Removed a Sentry machine", machine["name"])
+    return {"ok": True}
+
+
+class LearnIn(BaseModel):
+    learning: bool
+
+
+@app.post("/api/sentry/machines/{machine_id}/learn", dependencies=[Depends(require_token)])
+async def sentry_learn(machine_id: str, body: LearnIn) -> dict:
+    """Learning mode trusts everything connected at the machine's next report (e.g. after new hardware)."""
+    require_owner()
+    machine = sentry.machine(machine_id)
+    if not machine:
+        raise HTTPException(status_code=404, detail="No such machine.")
+    sentry.set_learning(machine_id, body.learning)
+    audit("Turned on Sentry learning for" if body.learning else "Turned off Sentry learning for", machine["name"])
+    return sentry.machine(machine_id)
+
+
+@app.post("/api/sentry/machines/{machine_id}/enforce", dependencies=[Depends(require_token)])
+async def sentry_enforce(machine_id: str, body: LearnIn) -> dict:
+    """Blocking (on by default): USB devices stay switched off until approved; denied ones always stay off."""
+    require_owner()
+    machine = sentry.machine(machine_id)
+    if not machine:
+        raise HTTPException(status_code=404, detail="No such machine.")
+    sentry.set_enforce(machine_id, body.learning)
+    audit("Turned on USB blocking for" if body.learning else "Turned off USB blocking for", machine["name"])
+    return sentry.machine(machine_id)
+
+
+@app.get("/api/sentry/devices", dependencies=[Depends(require_token)])
+async def sentry_devices() -> dict:
+    """The device database: every approved and denied device."""
+    require_admin()
+    names = {m["id"]: m["name"] for m in sentry.machines()} | {Sentry.ANY: "All machines"}
+    return {"devices": [d | {"machine": names.get(d["machine_id"], "?")} for d in sentry.database()]}
+
+
+class DecisionIn(BaseModel):
+    machine_id: str                     # a machine id, or "*" for every machine
+    device_id: str = Field(min_length=1, max_length=200)
+    kind: str = Field(pattern="^(usb|net)$")
+    decision: str = Field(pattern="^(allow|deny)$")
+    description: Optional[str] = Field(default=None, max_length=200)
+    note: Optional[str] = Field(default=None, max_length=200)
+
+
+@app.post("/api/sentry/devices", dependencies=[Depends(require_token)])
+async def sentry_decide(body: DecisionIn) -> dict:
+    """Approve or deny a device, on one machine or on all of them."""
+    require_owner()
+    if body.machine_id != Sentry.ANY and not sentry.machine(body.machine_id):
+        raise HTTPException(status_code=404, detail="No such machine.")
+    sentry.decide(body.machine_id, body.device_id, body.kind, body.description, body.decision, body.note)
+    # Either answer settles the alert; a denied device alerts again if it's plugged in again.
+    for m in (sentry.machines() if body.machine_id == Sentry.ANY else [{"id": body.machine_id}]):
+        alerts.resolve(f"sentry:{m['id']}:{body.device_id}")
+    where = "all machines" if body.machine_id == Sentry.ANY else sentry.machine(body.machine_id)["name"]
+    audit(("Approved" if body.decision == "allow" else "Denied") + " a device on", where, body.description)
+    return {"ok": True}
+
+
+@app.delete("/api/sentry/devices/{machine_id}/{device_id:path}", dependencies=[Depends(require_token)])
+async def sentry_forget(machine_id: str, device_id: str) -> dict:
+    """Remove a decision; the device counts as unknown again."""
+    require_owner()
+    if not sentry.forget(machine_id, device_id):
+        raise HTTPException(status_code=404, detail="No decision for that device.")
+    audit("Removed a device decision", device_id)
+    return {"ok": True}
+
+
+async def _sentry_watch_loop() -> None:
+    while True:
+        await asyncio.sleep(60)
+        for machine in sentry.newly_silent():
+            await alerts.raise_alert("critical", f"Sentry on {machine['name']} stopped reporting",
+                                     "The machine may be off, offline, or someone stopped its Sentry agent.",
+                                     "DAX Sentry", dedupe_key=f"sentry-silent:{machine['id']}")
+
+
+# ---------- Signed-in devices ----------
+
+def _device_view(d: dict, names: dict[str, str]) -> dict:
+    return d | {"person": names.get(d["user_id"], "Someone"), "this_device": d["id"] == current_device.get()}
+
+
+@app.get("/api/devices", dependencies=[Depends(require_token)])
+async def list_devices() -> dict:
+    """People managers see every signed-in phone; everyone else sees their own.
+    The owner's master token (used to pair the owner's own phone) isn't a device and isn't listed."""
+    user = me()
+    names = {u["id"]: _name(u) for u in accounts.all()}
+    names[OWNER_ID] = "Owner"
+    if can_manage_people(user):
+        devices = accounts.devices()
+        if not is_owner(user) and not user.get("permissions", {}).get(EMERGENCY_SIGNOUT):
+            devices = [d for d in devices if d["user_id"] != OWNER_ID]
+    else:
+        devices = accounts.devices(user["id"])
+        if user.get("role") == "admin" and user.get("permissions", {}).get(EMERGENCY_SIGNOUT):
+            devices += accounts.devices(OWNER_ID)
+    return {"devices": [_device_view(d, names) for d in devices]}
+
+
+@app.delete("/api/devices/{device_id}", dependencies=[Depends(require_token)])
+async def revoke_device(device_id: str) -> dict:
+    """Sign out one phone. Anyone can sign out their own; managers can sign out others they manage."""
+    owner_id = accounts.device_owner(device_id)
+    if owner_id is None:
+        raise HTTPException(status_code=404, detail="No such device.")
+    user = me()
+    emergency = (owner_id == OWNER_ID and not is_owner(user) and user.get("role") == "admin"
+                 and bool(user.get("permissions", {}).get(EMERGENCY_SIGNOUT)))
+    if owner_id != user["id"] and not emergency:
+        require_people_manager(owner_id)
+    accounts.revoke_device(device_id)
+    if emergency:
+        audit("Emergency: signed out an owner device", device_id)
+        await alerts.raise_alert("critical", "Owner device signed out",
+                                 f"{_name(user)} signed out one of your devices in an emergency.", "DAX gateway")
+    else:
+        audit("Signed out a device of", _name(accounts.get(owner_id) or {}))
+    return {"ok": True}
+
+
+# ---------- Places: DAX decides whether passing a store is worth a notification ----------
+
+class NearbyIn(BaseModel):
+    place: str
+    name: str = Field(default="", max_length=120)
+    speed: Optional[float] = None        # m/s, if the phone knows
+
+
+@app.get("/api/places/watch", dependencies=[Depends(require_token)])
+async def places_to_watch() -> dict:
+    """Kinds of places this person's phone should notice: open errands DAX noted, plus lists that need a place."""
+    user = me()
+    kinds = {e["place"] for e in errands.open(user["id"])}
+    if allows(user, "app.lists"):
+        kinds |= {l["place"] for l in list_store.all(user_id=user["id"])
+                  if l.get("place") and any(not i.get("done") and not i.get("suggested") for i in l.get("items", []))}
+    return {"places": sorted(kinds)}
+
+
+@app.post("/api/places/nearby", dependencies=[Depends(require_token)])
+async def passing_place(body: NearbyIn) -> dict:
+    """The phone is passing a kind of place. DAX decides whether to say anything."""
+    user = me()
+    if body.place not in PLACE_NAMES:
+        raise HTTPException(status_code=400, detail="unknown place")
+    quiet = {"notify": False, "title": "", "body": ""}
+    if errands.recently_nudged(user["id"], body.place):
+        return quiet
+    open_errands = errands.open(user["id"], body.place)
+    items: dict[str, list[str]] = {}
+    if allows(user, "app.lists"):
+        for l in list_store.all(user_id=user["id"]):
+            if l.get("place") == body.place:
+                left = [i["text"] for i in l.get("items", []) if not i.get("done") and not i.get("suggested")]
+                if left:
+                    items[l["title"]] = left[:12]
+    if not open_errands and not items:
+        return quiet
+
+    decision = None
+    if assistant.enabled:
+        try:
+            decision = parse_decision(await assistant.rewrite(decision_prompt(
+                _name(user), body.place, body.name or PLACE_NAMES[body.place], open_errands, items,
+                moving_fast=(body.speed or 0) > 8)))
+        except Exception as exc:
+            log.warning("place decision failed: %s", exc)
+    if decision is None:      # no model: a plain reminder, still at most once per cooldown
+        things = [e["what"] for e in open_errands] + [f"{t}: {', '.join(v[:4])}" for t, v in items.items()]
+        decision = {"notify": True, "title": f"Near {body.name or PLACE_NAMES[body.place]}",
+                    "body": "; ".join(things)[:300]}
+    if decision["notify"] and decision["title"]:
+        errands.nudged(user["id"], body.place)
+        inbox.add(decision["title"], decision["body"], kind="message", user_id=user["id"])
+        audit("Got a reminder near", body.name or PLACE_NAMES[body.place])
+    return decision
+
+
+# ---------- Backups ----------
+
+@app.get("/api/backups", dependencies=[Depends(require_token)])
+async def backup_status() -> dict:
+    require_owner()
+    return backups.status()
+
+
+@app.post("/api/backups", dependencies=[Depends(require_token)])
+async def backup_now() -> dict:
+    require_owner()
+    if not backups.enabled:
+        raise HTTPException(status_code=404, detail="BACKUP_DIR isn't set")
+    try:
+        item = await asyncio.to_thread(backups.run)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Backup failed: {exc.__class__.__name__}")
+    audit("Backed up the gateway", item["name"])
+    return item
+
+
+async def _backup_loop() -> None:
+    from datetime import datetime, timedelta
+    try:
+        hour, minute = (int(x) for x in settings.backup_time.split(":"))
+    except ValueError:
+        log.warning("BACKUP_TIME %r is not HH:MM; nightly backups disabled", settings.backup_time)
+        return
+    while True:
+        now = datetime.now()
+        target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if target <= now:
+            target += timedelta(days=1)
+        await asyncio.sleep((target - now).total_seconds())
+        try:
+            await asyncio.to_thread(backups.run)
+        except Exception:
+            await alerts.raise_alert("warning", "Gateway backup failed", backups.last_error or "", "DAX gateway")
+        try:
+            purge_due_deletions()
+        except Exception:
+            log.exception("deletion purge failed")
+
+
+# ---------- "Delete my data" ----------
+# Asking ends the person's access straight away. Their data is kept for 180 days, then removed,
+# unless the owner puts it on hold (for example for legal reasons). The owner can also restore them.
+
+@app.post("/api/me/deletion", dependencies=[Depends(require_token)])
+async def request_deletion() -> dict:
+    user = me()
+    if is_owner(user):
+        raise HTTPException(status_code=400, detail="The owner's data can't be deleted this way.")
+    user["deletion"] = {"requested_at": time.time()}
+    user["active"] = False
+    saved = accounts.save(user)
+    accounts.revoke_devices(user["id"])
+    audit("Asked to have their data deleted", _name(user))
+    await alerts.push("Data deletion request", f"{_name(user)} asked to have their data deleted. "
+                      "It's kept for 180 days unless you put it on hold.", "info")
+    return {"ok": True, "purge_after": saved["deletion"]["purge_after"]}
+
+
+class HoldIn(BaseModel):
+    hold: bool
+    reason: Optional[str] = None
+
+
+@app.post("/api/users/{user_id}/deletion/hold", dependencies=[Depends(require_token)])
+async def deletion_hold(user_id: str, body: HoldIn) -> dict:
+    require_owner()
+    person = accounts.get(user_id)
+    if not person or not person.get("deletion"):
+        raise HTTPException(status_code=404, detail="No deletion request for this person.")
+    person["deletion"]["hold"] = body.hold
+    person["deletion"]["hold_reason"] = body.reason if body.hold else None
+    saved = accounts.save(person)
+    audit("Put a hold on deleting" if body.hold else "Removed the hold on deleting", _name(person))
+    return public_user(saved)
+
+
+@app.post("/api/users/{user_id}/deletion/cancel", dependencies=[Depends(require_token)])
+async def deletion_cancel(user_id: str) -> dict:
+    """Restore someone who asked to be deleted (their access stays off until you turn it on)."""
+    require_owner()
+    person = accounts.get(user_id)
+    if not person or not person.get("deletion"):
+        raise HTTPException(status_code=404, detail="No deletion request for this person.")
+    person["deletion"] = None
+    saved = accounts.save(person)
+    audit("Cancelled the data deletion for", _name(person))
+    return public_user(saved)
+
+
+def purge_due_deletions(now: float | None = None) -> list[str]:
+    now = now or time.time()
+    purged = []
+    for person in accounts.all():
+        d = person.get("deletion")
+        if not d or d.get("hold") or d["purge_after"] > now:
+            continue
+        uid = person["id"]
+        inbox.forget_user(uid)
+        list_store.forget_user(uid)
+        errands.forget_user(uid)
+        presence.forget(uid)
+        activity.anonymize(uid)
+        accounts.delete(uid)
+        audit("Deleted the data of a former member", "180 days after their request",
+              user={"id": None, "first_name": "DAX"})
+        purged.append(uid)
+    return purged
+
+
+# ---------- Activity log ----------
+
+@app.get("/api/activity", dependencies=[Depends(require_token)])
+async def get_activity(person: Optional[str] = None) -> dict:
+    """The owner sees everyone's activity; everyone else sees their own."""
+    user = me()
+    if is_owner(user):
+        return {"events": activity.list(user_id=person)}
+    return {"events": activity.list(user_id=user["id"])}
+
+
+# ---------- Who's home ----------
+
+class PresenceIn(BaseModel):
+    home: bool
+
+
+@app.post("/api/presence", dependencies=[Depends(require_token)])
+async def report_presence(body: PresenceIn) -> dict:
+    """Each phone reports when it arrives at or leaves home."""
+    if presence.set(me()["id"], body.home):
+        audit("Arrived home" if body.home else "Left home", "Home")
+    return {"ok": True}
+
+
+@app.get("/api/presence", dependencies=[Depends(require_token)])
+async def get_presence() -> dict:
+    user = me()
+    if not (user.get("role") in ("owner", "admin") or allows(user, "app.presence")):
+        raise HTTPException(status_code=403, detail="You don't have access to this.")
+    states = presence.all()
+    return {"people": [{
+        "id": u["id"], "first_name": u["first_name"], "last_name": u["last_name"],
+        "home": states.get(u["id"], {}).get("home"), "since": states.get(u["id"], {}).get("since"),
+    } for u in accounts.all() if u.get("active", True)]}
+
+
+# ---------- Server controls ----------
+
+GUEST_ACTIONS = {"start": "start", "shutdown": "shutdown", "reboot": "reboot", "stop": "stop"}
+
+
+@app.post("/api/guests/{node}/{kind}/{vmid}/{action}", dependencies=[Depends(require_token)])
+async def guest_power(node: str, kind: str, vmid: int, action: str) -> dict:
+    """Start, shut down, reboot or force-stop a VM or container. The app asks for Face ID first."""
+    if me().get("role") not in ("owner", "admin"):
+        raise HTTPException(status_code=403, detail="Only the owner or an admin can do this.")
+    if kind not in ("qemu", "lxc") or action not in GUEST_ACTIONS or not _SAFE_NAME.match(node):
+        raise HTTPException(status_code=400, detail="unsupported action")
+    try:
+        task = await proxmox.power(node, kind, vmid, GUEST_ACTIONS[action])
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Proxmox refused: {exc.__class__.__name__}")
+    audit({"start": "Started", "shutdown": "Shut down", "reboot": "Rebooted", "stop": "Force-stopped"}[action],
+          f"{kind.upper()} {vmid} on {node}")
+    return {"ok": True, "task": task}
 
 
 # ---------- Lists ----------
@@ -598,16 +1166,27 @@ async def sign_out_user(user_id: str) -> dict:
 @app.get("/api/lists", dependencies=[Depends(require_token)])
 async def get_lists() -> dict:
     need("app.lists")
-    return {"lists": list_store.all()}
+    return {"lists": list_store.all(me()["id"])}
 
 
 @app.put("/api/lists/{list_id}", dependencies=[Depends(require_token)])
 async def put_list(list_id: str, request: Request) -> dict:
-    need("app.lists")
     """The app sends the whole list after each change (last write wins)."""
+    need("app.lists")
     data = await request.json()
     if not isinstance(data, dict):
         raise HTTPException(status_code=400, detail="expected a list object")
+    user_id = me()["id"]
+    existing = list_store.get(list_id)
+    if existing is None:
+        data["owner_id"] = user_id                       # new lists belong to whoever made them
+    else:
+        from .lists import can_see
+        if not can_see(existing, user_id):
+            raise HTTPException(status_code=403, detail="That list isn't shared with you.")
+        data["owner_id"] = existing.get("owner_id", "owner")
+        if user_id != data["owner_id"]:
+            data["shared_with"] = existing.get("shared_with", [])   # only the list's owner changes sharing
     data["id"] = list_id
     return list_store.put(data)
 
@@ -615,8 +1194,19 @@ async def put_list(list_id: str, request: Request) -> dict:
 @app.delete("/api/lists/{list_id}", dependencies=[Depends(require_token)])
 async def delete_list(list_id: str) -> dict:
     need("app.lists")
+    existing = list_store.get(list_id)
+    if existing is not None and existing.get("owner_id", "owner") != me()["id"]:
+        raise HTTPException(status_code=403, detail="Only the person who owns a list can delete it.")
     list_store.delete(list_id)
+    audit("Deleted list", existing["title"] if existing else list_id)
     return {"ok": True}
+
+
+@app.get("/api/people/directory", dependencies=[Depends(require_token)])
+async def people_directory() -> dict:
+    """Names only, so anyone can pick who to share a list with."""
+    return {"people": [{"id": u["id"], "first_name": u["first_name"], "last_name": u["last_name"]}
+                       for u in accounts.all() if u.get("active", True)]}
 
 
 # ---------- Dashboard feeds, links ----------
@@ -771,6 +1361,9 @@ async def _briefing_loop() -> None:
 async def _start_background() -> None:
     if settings.briefing_time.strip().lower() not in ("", "off", "none"):
         asyncio.create_task(_briefing_loop())
+    asyncio.create_task(_sentry_watch_loop())
+    if backups.enabled and settings.backup_time.strip().lower() not in ("", "off", "none"):
+        asyncio.create_task(_backup_loop())
 
 
 # ---------- Uptime Kuma webhook ----------

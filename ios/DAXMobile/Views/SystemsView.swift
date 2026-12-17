@@ -81,17 +81,19 @@ struct OpsResponse: Decodable {
 
 struct SystemsView: View {
     @EnvironmentObject var app: DAXAppState
-    @State private var segment = DemoMode.screen == "health" ? 2 : DemoMode.screen == "servers" ? 1 : 0
+    @State private var segment = DemoMode.screen == "sentry" ? 3 : DemoMode.screen == "health" ? 2 : DemoMode.screen == "servers" ? 1 : 0
     @State private var browsing: URL?
     @State private var editing = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                OfflineBanner()
                 Picker("View", selection: $segment) {
                     Text("Links").tag(0)
                     Text("Servers").tag(1)
                     Text("Health").tag(2)
+                    if app.canSeeSentry { Text("Sentry").tag(3) }
                 }
                 .pickerStyle(.segmented)
 
@@ -102,6 +104,7 @@ struct SystemsView: View {
                 switch segment {
                 case 0: linksSection
                 case 1: serversSection
+                case 3: SentrySection()
                 default: healthSection
                 }
             }
@@ -173,7 +176,11 @@ struct SystemsView: View {
                 NodeCard(node: node).padding(12)
                 ForEach(app.guests.filter { $0.node == node.name }) { guest in
                     Divider()
-                    GuestRow(guest: guest).padding(.horizontal, 12).padding(.vertical, 8)
+                    HStack {
+                        GuestRow(guest: guest)
+                        if app.isOwner || app.actingUser?.role == .admin { GuestPowerMenu(guest: guest) }
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 8)
                 }
             }
             .background(DAXTheme.card, in: RoundedRectangle(cornerRadius: 16))
@@ -200,6 +207,10 @@ struct SystemsView: View {
         if let backups = app.ops?.backups {
             SectionHeader("Backups")
             BackupCard(summary: backups)
+        }
+        if app.isOwner && app.viewAs == nil {
+            if app.ops?.backups == nil { SectionHeader("Backups") }
+            GatewayBackupCard()
         }
 
         if let certs = app.ops?.certificates, !certs.isEmpty {

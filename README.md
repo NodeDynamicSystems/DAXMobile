@@ -41,6 +41,12 @@ pveum user token add dax@pve gateway --privsep 0
 
 Put `dax@pve!gateway` in `PROXMOX_TOKEN_ID` and the printed secret in `PROXMOX_TOKEN_SECRET`.
 
+To start, shut down and reboot VMs and containers from the app (Face ID + confirmation, logged in Activity), also give the user power control:
+
+```sh
+pveum acl modify /vms --users dax@pve --roles PVEVMUser
+```
+
 **Uptime Kuma.** Create an API key under *Settings → API Keys* for `KUMA_API_KEY`. Then add a notification under *Settings → Notifications → Webhook* with URL `https://<gateway>.<tailnet>.ts.net/webhooks/kuma?secret=<KUMA_WEBHOOK_SECRET>` (Kuma's host must be on the tailnet; otherwise set `BIND_ADDRESS` to a LAN address Kuma can reach and use `http://<that address>:8088/...`) and body *Preset – application/json*, and apply it to your monitors. Down/up events become alerts in the app and are pushed via ntfy.
 
 **Llama.** Point `LLM_BASE_URL` at Ollama (`http://<host>:11434/v1`) or llama.cpp's server (`http://<host>:8080/v1`), and set `LLM_MODEL` to a model with tool calling (Llama 3.1 or newer). Models without tool support still work; the gateway then injects a status snapshot instead.
@@ -65,6 +71,33 @@ curl -H "Authorization: Bearer $DAX_API_TOKEN" -H 'Content-Type: application/jso
 ```
 
 Items with `"sensitive": true` are hidden behind Face ID in the app, and their push notification never contains the content. A morning briefing arrives daily at `BRIEFING_TIME`.
+
+### The master key (`DAX_API_TOKEN`)
+
+The master key lives in one place: the `.env` file next to `docker-compose.yml` on the server (`DAX_API_TOKEN=...`). It is never committed to Git and never kept on a phone.
+
+- **Pairing your phone:** in DAXMobile choose "I'm the owner", enter the gateway address and paste the master key. The app immediately swaps it for its own device key and forgets the master key. You get a notification whenever an owner device is paired.
+- **Seeing it:** on the server, `grep DAX_API_TOKEN .env` (or open `.env` in an editor). Keep a copy in your password manager.
+- **Lost phone:** from another signed-in device, Settings › Signed-in devices › Sign out. Or on the server: `docker compose exec gateway python -m app.admin devices`, then `... app.admin signout <id>`, or `... app.admin signout-owner` to sign out every owner device. An admin you've given "Can sign out my devices in an emergency" can also do it from their phone, and you're alerted.
+- **Key leaked?** `docker compose exec gateway python -m app.admin new-master-key`, put the new key in `.env`, then `docker compose up -d`. Devices that already have their own key keep working.
+
+### DAX Sentry (unknown USB devices and network cables)
+
+Install the agent from `sentry/` on each server, computer and laptop (see `sentry/README.md`). Unknown
+or denied devices raise a critical alert; an agent that stops reporting for 5 minutes does too. Keep the
+device database in Systems › Sentry. Optional per-machine blocking switches off unapproved USB devices.
+
+### Backups
+
+Every night at `BACKUP_TIME` the gateway writes `dax-gateway-YYYYMMDD-HHMMSS.tar.gz` to `/backups` (keeps `BACKUP_KEEP`), and raises an alert if it fails. The owner can also run one from Systems › Health. To restore: stop the container, extract a backup into the `dax-data` volume, start it again.
+
+### Errands and passing stores
+
+DAX notes errands from conversations ("pick up the prescription") with the `note_errand` tool. Phones ask `GET /api/places/watch` which kinds of places matter, and report `POST /api/places/nearby` when passing one. DAX decides whether that's worth a notification (at most once every 3 hours per kind of place) and puts it in that person's Inbox.
+
+### "Delete my data"
+
+Anyone except the owner can ask for their data to be deleted from Settings. Their access ends immediately; their inbox, lists, errands and presence are kept for 180 days and then removed (their activity entries stay, renamed "Former member"). The owner can put a hold on the deletion (for example for legal reasons) or cancel it from People & Access.
 
 **Lists.** DAX creates and keeps lists itself (groceries, projects, packing) with the `get_lists`, `create_list`, `add_list_items` and `update_list_items` tools, and you see and edit them in Inbox → Lists. Items DAX only *suspects* you need are added as suggestions for you to approve. A list can have a place (grocery stores, pharmacies, hardware stores…); the phone reminds you when you pass one and that list has items left, even while the server is offline.
 

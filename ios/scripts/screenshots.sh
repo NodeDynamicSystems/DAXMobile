@@ -30,7 +30,7 @@ shot() {
   local name="$1"; shift
   xcrun simctl terminate "$UDID" "$BUNDLE_ID" > /dev/null 2>&1 || true
   xcrun simctl launch "$UDID" "$BUNDLE_ID" -DAXDemo YES "$@" > /dev/null
-  sleep 4
+  sleep 7
   xcrun simctl io "$UDID" screenshot --type=png "$OUT/$name.png" > /dev/null
   echo "captured $name"
 }
@@ -60,6 +60,16 @@ shot 17-routines     -DAXScreen routines
 shot 17b-invite      -DAXScreen invite
 shot 17c-as-alex     -DAXTab 0 -DAXViewAs alex
 shot 17d-as-sam      -DAXTab 0 -DAXViewAs sam
+shot 17e-alex-inbox  -DAXTab 3 -DAXViewAs alex
+shot 17f-alex-list   -DAXScreen list -DAXViewAs alex
+shot 17g-sam-inbox   -DAXTab 3 -DAXViewAs sam
+shot 20-activity     -DAXScreen activity
+shot 21-offline      -DAXTab 0 -DAXOffline YES
+shot 22-leaving      -DAXScreen leaving
+shot 23-connect      -DAXScreen connect
+shot 24-jordan-people -DAXScreen people -DAXViewAs jordan
+shot 25-devices      -DAXScreen devices
+shot 26-sentry       -DAXTab 4 -DAXScreen sentry
 shot 18-permissions  -DAXScreen permissions
 shot 19-pairing      -DAXScreen pairing
 
@@ -87,7 +97,7 @@ print(rt["identifier"], d["identifier"])
     for page in 0 1 2 3 4; do
       xcrun simctl terminate "$WUDID" "$WID" > /dev/null 2>&1 || true
       xcrun simctl launch "$WUDID" "$WID" -DAXDemo YES -DAXPage $page > /dev/null
-      sleep 4
+      sleep 7
       xcrun simctl io "$WUDID" screenshot --type=png "$OUT/watch-$page.png" > /dev/null
       echo "captured watch-$page"
     done
@@ -117,7 +127,7 @@ if [ -n "${PRUNTIME:-}" ]; then
   for tab in 0 1 4; do
     xcrun simctl terminate "$PUDID" "$BUNDLE_ID" > /dev/null 2>&1 || true
     xcrun simctl launch "$PUDID" "$BUNDLE_ID" -DAXDemo YES -DAXTab $tab > /dev/null
-    sleep 4
+    sleep 7
     xcrun simctl io "$PUDID" screenshot --type=png "$OUT/ipad-$tab.png" > /dev/null
     echo "captured ipad-$tab"
   done

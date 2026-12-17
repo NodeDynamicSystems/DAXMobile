@@ -38,8 +38,13 @@ final class WatchStore: NSObject, ObservableObject {
     // MARK: Requests
 
     private func request(_ request: WatchRequest) async -> [String: Any]? {
+        // Right after the app opens the connection is still starting; give it a moment.
+        for _ in 0..<15 where WCSession.default.activationState != .activated || !WCSession.default.isReachable {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
         guard WCSession.default.activationState == .activated, WCSession.default.isReachable else {
-            error = "Open DAXMobile on your iPhone, or bring it closer."
+            let age = snapshot.generatedAt.formatted(date: .omitted, time: .shortened)
+            error = "Your iPhone isn't connected right now, so this is its last update (\(age)). It refreshes by itself when it reconnects."
             return nil
         }
         error = nil
@@ -136,6 +141,9 @@ extension WatchStore: WCSessionDelegate {
 
     nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
         let reachable = session.isReachable
-        Task { @MainActor in self.phoneReachable = reachable }
+        Task { @MainActor in
+            self.phoneReachable = reachable
+            if reachable { self.error = nil; await self.refresh() }
+        }
     }
 }

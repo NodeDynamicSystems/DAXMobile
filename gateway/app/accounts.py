@@ -20,6 +20,8 @@ from .config import Settings
 
 INVITE_TTL = 48 * 3600
 ROLES = ("owner", "admin", "member", "guest", "custom")
+MANAGE_PEOPLE = "people.manage"     # owner-granted: an admin who can look after people
+EMERGENCY_SIGNOUT = "owner.emergency_signout"   # owner-granted: an admin who may sign out the owner's devices
 
 
 def _hash(value: str) -> str:
@@ -109,6 +111,17 @@ class Accounts:
         self._db.commit()
         return {"code": code, "expires_at": expires}
 
+    def is_master(self, token: str) -> bool:
+        return secrets.compare_digest(_hash(token), self._master_hash)
+
+    def issue_device(self, user_id: str, device_name: str) -> str:
+        """A new device key for someone (used when the owner pairs with the master key)."""
+        token = secrets.token_urlsafe(32)
+        self._db.execute("INSERT INTO devices (token_hash, user_id, name, created_at) VALUES (?,?,?,?)",
+                         (_hash(token), user_id, device_name[:80] or "iPhone", time.time()))
+        self._db.commit()
+        return token
+
     def redeem(self, code: str, device_name: str) -> tuple[str, dict] | None:
         normalized = code.strip().upper().replace("-", "").replace(" ", "")
         row = self._db.execute("SELECT user_id, expires_at, used FROM invites WHERE code_hash = ?",
@@ -124,6 +137,29 @@ class Accounts:
                          (_hash(token), user["id"], device_name[:80] or "iPhone", time.time()))
         self._db.commit()
         return token, user
+
+    def devices(self, user_id: str | None = None) -> list[dict]:
+        """Signed-in phones. The id is a short prefix of the token's hash, never the token."""
+        sql = "SELECT token_hash, user_id, name, created_at, last_used FROM devices"
+        rows = self._db.execute(sql + (" WHERE user_id = ?" if user_id else "") + " ORDER BY last_used DESC",
+                                (user_id,) if user_id else ())
+        return [{"id": r["token_hash"][:16], "user_id": r["user_id"], "name": r["name"],
+                 "created_at": r["created_at"], "last_used": r["last_used"]} for r in rows]
+
+    def device_owner(self, device_id: str) -> str | None:
+        if len(device_id) != 16:
+            return None
+        row = self._db.execute("SELECT user_id FROM devices WHERE substr(token_hash, 1, 16) = ?", (device_id,)).fetchone()
+        return row["user_id"] if row else None
+
+    def revoke_device(self, device_id: str) -> bool:
+        cur = self._db.execute("DELETE FROM devices WHERE substr(token_hash, 1, 16) = ?", (device_id,))
+        self._db.commit()
+        return cur.rowcount > 0
+
+    @staticmethod
+    def device_id(token: str) -> str:
+        return _hash(token)[:16]
 
     def revoke_devices(self, user_id: str) -> int:
         cur = self._db.execute("DELETE FROM devices WHERE user_id = ?", (user_id,))
@@ -155,7 +191,21 @@ def normalize_user(data: dict) -> dict:
         "face_enrolled": bool(data.get("face_enrolled", False)),
         "photo": data.get("photo") if isinstance(data.get("photo"), str) and len(data.get("photo")) < 400_000 else None,
         "photo_source": data.get("photo_source"),
+        "deletion": _deletion(data.get("deletion")),
     }
+
+
+DELETION_DELAY = 180 * 86400     # data is kept this long after someone asks for it to be deleted
+
+
+def _deletion(value) -> dict | None:
+    if not isinstance(value, dict) or not value.get("requested_at"):
+        return None
+    requested = float(value["requested_at"])
+    return {"requested_at": requested,
+            "purge_after": float(value.get("purge_after") or requested + DELETION_DELAY),
+            "hold": bool(value.get("hold", False)),
+            "hold_reason": (str(value.get("hold_reason") or "").strip()[:200] or None)}
 
 
 # ----- permission checks -----
@@ -165,7 +215,7 @@ def is_owner(user: dict) -> bool:
 
 
 def allows(user: dict, resource: str) -> bool:
-    """Owner and admin may do everything (admins can't manage people); others need the switch."""
+    """Owner and admin may do everything (people management needs MANAGE_PEOPLE too); others need the switch."""
     if user.get("role") in ("owner", "admin"):
         return True
     return bool(user.get("permissions", {}).get(resource))
@@ -184,4 +234,4 @@ def within_schedule(user: dict, now: datetime | None = None) -> bool:
 def public_user(user: dict) -> dict:
     """What the app needs about a person (never tokens or codes)."""
     return {k: user.get(k) for k in ("id", "first_name", "last_name", "role", "permissions", "schedule",
-                                      "active", "face_enrolled", "photo", "photo_source", "devices")}
+                                      "active", "face_enrolled", "photo", "photo_source", "devices", "deletion")}

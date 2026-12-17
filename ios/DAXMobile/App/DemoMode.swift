@@ -18,6 +18,9 @@ enum DemoMode {
 
     static func setEnabled(_ on: Bool) { UserDefaults.standard.set(on, forKey: storedKey) }
 
+    /// The person being previewed with "View the app as" (nil: you, the owner).
+    static var personID: String?
+
     static var tab: Int { UserDefaults.standard.integer(forKey: "DAXTab") }
     static var screen: String? { isScreenshotRun ? UserDefaults.standard.string(forKey: "DAXScreen") : nil }
 
@@ -62,6 +65,10 @@ enum DemoMode {
 
     static var alerts: [DAXAlert] {
         [
+            DAXAlert(id: "s1", severity: "critical", title: "Unknown USB device on pve-r720",
+                     message: "SanDisk Cruzer Blade (port 1-1.2). If this wasn't you, check pve-r720 now.",
+                     source: "DAX Sentry", createdAt: Date().addingTimeInterval(-3 * 60), acknowledged: false,
+                     sentry: .init(machineId: "r720", deviceId: "usb:0781:5567:4C530001")),
             DAXAlert(id: "a1", severity: "critical", title: "Frigate NVR is down",
                      message: "connect ECONNREFUSED 10.0.0.23:5000", source: "Uptime Kuma",
                      createdAt: Date().addingTimeInterval(-11 * 60), acknowledged: false),
@@ -107,7 +114,7 @@ enum DemoMode {
                     ]),
     ]
 
-    static var conversations: [Conversation] {
+    private static var ownerConversations: [Conversation] {
         let now = Date()
         return [
             Conversation(messages: sampleChat, createdAt: now.addingTimeInterval(-3600), updatedAt: now.addingTimeInterval(-3500)),
@@ -126,7 +133,7 @@ enum DemoMode {
 
     // MARK: Inbox
 
-    static var inbox: [InboxItem] {
+    private static var ownerInbox: [InboxItem] {
         let now = Date()
         return [
             InboxItem(id: "b1", kind: "briefing", title: "Morning briefing",
@@ -243,7 +250,7 @@ enum DemoMode {
 
     // MARK: Lists
 
-    static var lists: [DAXList] {
+    private static var ownerLists: [DAXList] {
         let now = Date()
         return [
             DAXList(id: "groceries", title: "Groceries", icon: "cart.fill", createdBy: "DAX", place: .grocery, items: [
@@ -254,7 +261,7 @@ enum DemoMode {
                 ListItem(text: "Coffee beans"),
                 ListItem(text: "Paper towels", addedBy: "Alex"),
                 ListItem(text: "Bread", done: true),
-            ], updatedAt: now.addingTimeInterval(-40 * 60)),
+            ], updatedAt: now.addingTimeInterval(-40 * 60), ownerId: "owner", sharedWith: ["alex"]),
             DAXList(id: "hardware", title: "Hardware store", icon: "wrench.and.screwdriver.fill", createdBy: "DAX", place: .store, items: [
                 ListItem(text: "Cat6 patch cables, 1 ft (×6)", addedBy: "DAX", reason: "For the rack re-cable"),
                 ListItem(text: "Velcro cable ties", addedBy: "DAX"),
@@ -296,10 +303,109 @@ enum DemoMode {
                                       "camera.front_door", "camera.driveway", "camera.backyard", "camera.garage",
                                       "entity.lock.front_door", "entity.cover.garage_door",
                                       "area.living_room", "area.kitchen", "area.bedroom", "area.garage", "area.outside",
-                                      "node.pve-r720", "node.pve-r740", "node.pve-nuc"])),
+                                      "node.pve-r720", "node.pve-r740", "node.pve-nuc", "people.manage"])),
             DAXUser(id: "sam", firstName: "Sam", lastName: "Rivera", role: .guest, faceEnrolled: true,
                     permissions: ["entity.lock.front_door": true],
                     schedule: AccessSchedule(days: [7], startMinutes: 9 * 60, endMinutes: 18 * 60)),
+            DAXUser(id: "taylor", firstName: "Taylor", lastName: "Kim", role: .member, active: false,
+                    deletion: DAXUser.DeletionRequest(requestedAt: Date().addingTimeInterval(-20 * 86_400),
+                                                      purgeAfter: Date().addingTimeInterval(160 * 86_400))),
+        ]
+    }
+
+    static var backupStatus: BackupStatus {
+        let last = BackupItem(name: "dax-gateway-demo.tar.gz", size: 184_320, createdAt: Calendar.current.date(
+            bySettingHour: 3, minute: 15, second: 0, of: Date()) ?? Date())
+        return BackupStatus(enabled: true, keep: 30, count: 30, last: last, lastError: nil)
+    }
+
+    static var devices: [SignedInDevice] {
+        let now = Date()
+        func d(_ id: String, _ user: String, _ person: String, _ name: String, _ added: Double, _ used: Double?) -> SignedInDevice {
+            SignedInDevice(id: id, userId: user, name: name, createdAt: now.addingTimeInterval(-added * 86_400),
+                           lastUsed: used.map { now.addingTimeInterval(-$0 * 60) }, person: person, thisDevice: false)
+        }
+        var mine = d("o1", "owner", "Owner", "Your iPhone", 90, 0)
+        mine = SignedInDevice(id: mine.id, userId: mine.userId, name: mine.name, createdAt: mine.createdAt,
+                              lastUsed: mine.lastUsed, person: mine.person, thisDevice: true)
+        return [
+            mine,
+            d("o2", "owner", "Owner", "Your iPad", 20, 3 * 60),
+            d("a1", "alex", "Alex Morgan", "Alex's iPhone", 30, 4),
+            d("a2", "alex", "Alex Morgan", "Alex's iPad", 1, 26 * 60),
+            d("j1", "jordan", "Jordan Lee", "Jordan's iPhone", 60, 300),
+            d("s1", "sam", "Sam Rivera", "Sam's iPhone", 2, 40 * 60),
+        ]
+    }
+
+    static var sentry: SentryOverview {
+        let now = Date()
+        func m(_ id: String, _ name: String, _ platform: String, _ count: Int, online: Bool = true, enforce: Bool = false) -> SentryMachine {
+            SentryMachine(id: id, name: name, platform: platform, createdAt: now.addingTimeInterval(-30 * 86_400),
+                          lastSeen: now.addingTimeInterval(online ? -40 : -3 * 3600), learning: false,
+                          trustedCount: count, enforce: enforce, online: online)
+        }
+        func e(_ min: Double, _ machine: String, _ name: String, _ kind: String, _ action: String, _ id: String,
+               _ desc: String, trusted: Bool) -> SentryEventItem {
+            SentryEventItem(id: UUID().uuidString, machineId: machine, at: now.addingTimeInterval(-min * 60), kind: kind,
+                            action: action, deviceId: id, description: desc, trusted: trusted, machine: name)
+        }
+        let stick = e(3, "r720", "pve-r720", "usb", "added", "usb:0781:5567:4C530001", "SanDisk Cruzer Blade (port 1-1.2)", trusted: false)
+        return SentryOverview(
+            machines: [m("r740", "pve-r740", "Linux 6.8.12-pve", 6, enforce: true), m("r720", "pve-r720", "Linux 6.8.12-pve", 5),
+                       m("nuc", "pve-nuc", "Linux 6.8.12-pve", 3), m("laptop", "Work laptop", "Windows 10.0.26100", 9, online: false)],
+            unknown: [stick],
+            events: [stick,
+                     e(95, "r740", "pve-r740", "net", "link_down", "net:eno2", "Cable on eno2 (1000 Mb/s)", trusted: true),
+                     e(96, "r740", "pve-r740", "net", "link_up", "net:eno2", "Cable on eno2 (1000 Mb/s)", trusted: true),
+                     e(26 * 60, "laptop", "Work laptop", "usb", "added", "usb:1050:0407:YK", "YubiKey 5 NFC", trusted: true)])
+    }
+
+    static var sentryDevices: [SentryDeviceDecision] {
+        let now = Date()
+        func d(_ machine: String, _ name: String, _ id: String, _ kind: String, _ desc: String, _ decision: String, _ note: String? = nil) -> SentryDeviceDecision {
+            SentryDeviceDecision(machineId: machine, deviceId: id, kind: kind, description: desc, decision: decision, note: note,
+                                 decidedAt: now.addingTimeInterval(-10 * 86_400), machine: name)
+        }
+        return [
+            d("*", "All machines", "usb:0781:5581:DEAD", "usb", "SanDisk Ultra", "deny", "Found in the parking lot"),
+            d("*", "All machines", "usb:1050:0407:YK", "usb", "YubiKey 5 NFC", "allow", "My security key"),
+            d("r740", "pve-r740", "usb:413c:a001:port-1-1", "usb", "iDRAC virtual keyboard", "allow"),
+            d("r740", "pve-r740", "net:eno1", "net", "Cable on eno1", "allow"),
+            d("r740", "pve-r740", "net:eno2", "net", "Cable on eno2", "allow"),
+            d("laptop", "Work laptop", "usb:046d:c52b:R1", "usb", "Logitech Unifying receiver", "allow"),
+        ]
+    }
+
+        // MARK: Who's home & activity
+
+    static var presence: [PresencePerson] {
+        let now = Date()
+        return [
+            PresencePerson(id: "owner", firstName: "You", lastName: "", home: true, since: now.addingTimeInterval(-2 * 3600)),
+            PresencePerson(id: "alex", firstName: "Alex", lastName: "Morgan", home: true, since: now.addingTimeInterval(-40 * 60)),
+            PresencePerson(id: "jordan", firstName: "Jordan", lastName: "Lee", home: false, since: now.addingTimeInterval(-5 * 3600)),
+            PresencePerson(id: "sam", firstName: "Sam", lastName: "Rivera", home: nil, since: nil),
+        ]
+    }
+
+    static var activity: [ActivityEvent] {
+        let now = Date()
+        func e(_ minutes: Double, _ user: String, _ name: String, _ action: String, _ target: String, via: String = "app") -> ActivityEvent {
+            ActivityEvent(id: UUID().uuidString, at: now.addingTimeInterval(-minutes * 60), userId: user, userName: name,
+                          action: action, target: target, detail: nil, via: via)
+        }
+        return [
+            e(6, "owner", "You", "Turned off", "Living Room Lamp", via: "DAX"),
+            e(18, "alex", "Alex Morgan", "Unlocked", "Front Door"),
+            e(40, "alex", "Alex Morgan", "Arrived home", "Home"),
+            e(55, "owner", "You", "Rebooted", "LXC 204 on pve-r740"),
+            e(80, "owner", "You", "Opened", "Garage Door", via: "DAX, confirmed"),
+            e(130, "jordan", "Jordan Lee", "Acknowledged alert", "Backups NAS is down"),
+            e(300, "jordan", "Jordan Lee", "Left home", "Home"),
+            e(26 * 60, "owner", "You", "Created an invite for", "Sam Rivera"),
+            e(26 * 60 + 5, "owner", "You", "Updated access for", "Sam Rivera"),
+            e(27 * 60, "alex", "Alex Morgan", "Signed in on a new device", "Alex's iPad"),
         ]
     }
 
@@ -307,8 +413,8 @@ enum DemoMode {
 
     /// The routines shown in a real (non-demo) install before the gateway provides its own.
     static let defaultRoutines: [Routine] = [
-        Routine(id: "places", name: "Place reminders", detail: "When a list with a place (like grocery stores) has items left, you get a notification as you pass one.",
-                trigger: "Passing a place a list needs", icon: "location.circle.fill", enabled: false, runsOnPhone: true),
+        Routine(id: "places", name: "Errands nearby", detail: "Your iPhone tells DAX when you pass a store it cares about. DAX decides whether to nudge you, using your lists and errands from your conversations.",
+                trigger: "Passing a place DAX cares about", icon: "location.circle.fill", enabled: false, runsOnPhone: true),
     ]
 
     static var routines: [Routine] {
@@ -320,8 +426,8 @@ enum DemoMode {
             Routine(id: "leaving", name: "Leaving-home check", detail: "When you drive away, DAX checks doors, the garage and lights, and sends you a note if something's open. Changes still need your confirmation.",
                     trigger: "When you leave home", icon: "figure.walk.departure", enabled: true,
                     log: [RoutineRun(date: now.addingTimeInterval(-4 * 86_400), summary: "Garage door open: asked you, closed after confirmation")]),
-            Routine(id: "places", name: "Place reminders", detail: "When a list with a place (like grocery or hardware stores) has items left, you get a notification as you pass one. Runs on your iPhone.",
-                    trigger: "Passing a place a list needs", icon: "location.circle.fill", enabled: false, runsOnPhone: true),
+            Routine(id: "places", name: "Errands nearby", detail: "Your iPhone tells DAX when you pass a store it cares about. DAX decides whether to nudge you, using your lists and errands from your conversations.",
+                    trigger: "Passing a place DAX cares about", icon: "location.circle.fill", enabled: false, runsOnPhone: true),
             Routine(id: "lists", name: "List keeping", detail: "DAX creates and updates lists for you (groceries, projects, packing) and suggests items it notices you need. Suggestions wait for your approval.",
                     trigger: "Whenever DAX notices something", icon: "checklist", enabled: true,
                     log: [RoutineRun(date: now.addingTimeInterval(-26 * 3600), summary: "Made a packing list for the cabin weekend")]),
@@ -334,6 +440,73 @@ enum DemoMode {
                     trigger: "Every day at 06:30", icon: "externaldrive.badge.checkmark", enabled: true,
                     log: [RoutineRun(date: now.addingTimeInterval(-3 * 3600), summary: "win11-lab overdue (9 days)")]),
         ]
+    }
+
+    // MARK: Per-person sample data (Settings › View the app as…)
+
+    static func conversations(for person: String) -> [Conversation] {
+        switch person {
+        case "owner": return ownerConversations
+        case "alex":
+            return [Conversation(messages: [
+                ChatMessage(role: "user", content: "What's on my calendar today?"),
+                ChatMessage(role: "assistant", content: "Today you have **17:30** soccer practice at the community centre, and **19:00** dinner with Jordan."),
+                ChatMessage(role: "user", content: "Add sports drinks to groceries"),
+                ChatMessage(role: "assistant", content: "Added Sports drinks to **Groceries**.", toolsUsed: ["add_list_items"]),
+            ], createdAt: Date().addingTimeInterval(-5400), updatedAt: Date().addingTimeInterval(-5400))]
+        default: return []
+        }
+    }
+
+    static func inbox(for person: String) -> [InboxItem] {
+        let now = Date()
+        switch person {
+        case "owner": return ownerInbox
+        case "alex":
+            return [
+                InboxItem(id: "ab1", kind: "briefing", title: "Morning briefing",
+                          body: """
+                          ## Today
+                          - **17:30** Soccer practice, community centre
+                          - **19:00** Dinner with Jordan
+
+                          ## Home
+                          - Inside: 21.4°
+                          - The kitchen window is open
+
+                          ## Lists
+                          - **Groceries** (shared with you): 5 items
+                          """,
+                          createdAt: now.addingTimeInterval(-3 * 3600), read: false, sensitive: false, source: "DAX"),
+                InboxItem(id: "am1", kind: "message", title: "Package at the front door",
+                          body: "The front door camera saw a package delivered at 10:42. It's still there.",
+                          createdAt: now.addingTimeInterval(-50 * 60), read: false, sensitive: false, source: "DAX"),
+            ]
+        case "sam":
+            return [
+                InboxItem(id: "sw1", kind: "message", title: "Welcome to DAXMobile",
+                          body: "Hi Sam! You can open the **front door** from the House tab on Saturdays between 09:00 and 18:00.",
+                          createdAt: now.addingTimeInterval(-2 * 86_400), read: true, sensitive: false, source: "DAX"),
+                InboxItem(id: "ss1", kind: "security", title: "Your door code",
+                          body: "## 4 8 2 1\n\nWorks on the front door on Saturday, 09:00–18:00. *(Demo: not a real code.)*",
+                          createdAt: now.addingTimeInterval(-26 * 3600), read: false, sensitive: true, source: "DAX"),
+            ]
+        default: return []
+        }
+    }
+
+    static func lists(for person: String) -> [DAXList] {
+        let shared = ownerLists.filter { ($0.sharedWith ?? []).contains(person) }
+        switch person {
+        case "owner": return ownerLists
+        case "alex":
+            return shared.map { var l = $0; l.items.insert(ListItem(text: "Sports drinks", addedBy: "Alex"), at: 0); return l } + [
+                DAXList(id: "alex-gifts", title: "Gift ideas", icon: "gift.fill", createdBy: "You",
+                        items: [ListItem(text: "Book for Mum"), ListItem(text: "Concert tickets")],
+                        updatedAt: Date().addingTimeInterval(-2 * 86_400), ownerId: "alex"),
+            ]
+        default: return shared
+        }
     }
 
     static let home = HomeResponse(
@@ -372,8 +545,13 @@ enum DemoMode {
     }
 
     /// Canned answers so Ask DAX can be tried without the gateway or Llama.
-    static func reply(to text: String) -> ChatMessage {
+    static func reply(to text: String, person: String = "owner") -> ChatMessage {
         let q = text.lowercased()
+        if person != "owner", q.contains("calendar") || q.contains("today") || q.contains("schedule") {
+            return ChatMessage(role: "assistant", content: person == "alex"
+                ? "Today you have **17:30** soccer practice at the community centre, and **19:00** dinner with Jordan."
+                : "Your calendar is clear today. The front door code works for you on Saturday from 09:00 to 18:00.")
+        }
         func answer(_ content: String, _ tools: [String] = [], _ actions: [PendingAction] = []) -> ChatMessage {
             ChatMessage(role: "assistant", content: content, toolsUsed: tools, pendingActions: actions)
         }

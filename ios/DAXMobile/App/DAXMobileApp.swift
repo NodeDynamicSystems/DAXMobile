@@ -47,6 +47,12 @@ struct RootView: View {
                 NavigationStack { SettingsView() }
             } else if DemoMode.screen == "people" {
                 NavigationStack { PeopleView() }
+            } else if DemoMode.screen == "leaving", let user = app.people.first(where: { $0.deletion != nil }) {
+                NavigationStack { PersonEditorView(user: user) }
+            } else if DemoMode.screen == "devices" {
+                NavigationStack { DevicesView() }
+            } else if DemoMode.screen == "connect" {
+                NavigationStack { ConnectionMethodView() }
             } else if DemoMode.screen == "person" {
                 NavigationStack { PersonEditorView(user: app.people.first { $0.role == .guest } ?? app.people[0]) }
             } else if DemoMode.screen == "list", let list = app.lists.first {
@@ -55,6 +61,8 @@ struct RootView: View {
                 NavigationStack { InviteView(user: user) }
             } else if DemoMode.screen == "routines" {
                 NavigationStack { RoutinesView() }
+            } else if DemoMode.screen == "activity" {
+                NavigationStack { ActivityView() }
             } else if DemoMode.screen == "history" {
                 NavigationStack { ConversationHistoryView() }
             } else if DemoMode.screen == "voice" {

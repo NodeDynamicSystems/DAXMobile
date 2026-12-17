@@ -107,6 +107,80 @@ final class DAXAPIClient {
     func deleteList(id: String) async throws {
         let _: EmptyResponse = try await send("DELETE", "/api/lists/\(id)", body: Optional<String>.none)
     }
+    func requestDeletion() async throws {
+        let _: EmptyResponse = try await send("POST", "/api/me/deletion", body: Optional<String>.none)
+    }
+
+    func setDeletionHold(userID: String, hold: Bool, reason: String?) async throws -> DAXUser {
+        struct Body: Encodable { let hold: Bool; let reason: String? }
+        return try await send("POST", "/api/users/\(userID)/deletion/hold", body: Body(hold: hold, reason: reason), raw: true)
+    }
+
+    func cancelDeletion(userID: String) async throws -> DAXUser {
+        try await send("POST", "/api/users/\(userID)/deletion/cancel", body: Optional<String>.none, raw: true)
+    }
+
+    func backups() async throws -> BackupStatus { try await get("/api/backups") }
+    func backupNow() async throws -> BackupItem { try await send("POST", "/api/backups", body: Optional<String>.none, timeout: 120) }
+
+    func placesToWatch() async throws -> PlacesWatchResponse { try await get("/api/places/watch") }
+    func passing(place: String, name: String, speed: Double?) async throws -> PlaceDecision {
+        struct Body: Encodable { let place: String; let name: String; let speed: Double? }
+        return try await send("POST", "/api/places/nearby", body: Body(place: place, name: name, speed: speed), timeout: 60)
+    }
+
+    struct TokenResponse: Decodable { let token: String }
+    func ownerDevice(name: String) async throws -> TokenResponse {
+        struct Body: Encodable { let deviceName: String }
+        return try await send("POST", "/api/auth/owner-device", body: Body(deviceName: name))
+    }
+
+    // Sentry
+    func sentry() async throws -> SentryOverview { try await get("/api/sentry") }
+    func sentryDevices() async throws -> SentryDevicesResponse { try await get("/api/sentry/devices") }
+    func enrollSentry(name: String) async throws -> SentryEnrollResponse {
+        struct Body: Encodable { let name: String }
+        return try await send("POST", "/api/sentry/machines", body: Body(name: name))
+    }
+    func removeSentry(id: String) async throws {
+        let _: EmptyResponse = try await send("DELETE", "/api/sentry/machines/\(id)", body: Optional<String>.none)
+    }
+    func setSentry(id: String, setting: String, on: Bool) async throws {
+        struct Body: Encodable { let learning: Bool }
+        let _: EmptyResponse = try await send("POST", "/api/sentry/machines/\(id)/\(setting)", body: Body(learning: on))
+    }
+    func decideSentry(machineID: String, deviceID: String, kind: String, decision: String,
+                      description: String?, note: String?) async throws {
+        struct Body: Encodable {
+            let machineId: String, deviceId: String, kind: String, decision: String
+            let description: String?, note: String?
+        }
+        let _: EmptyResponse = try await send("POST", "/api/sentry/devices", body: Body(
+            machineId: machineID, deviceId: deviceID, kind: kind, decision: decision, description: description, note: note))
+    }
+    func forgetSentry(machineID: String, deviceID: String) async throws {
+        let path = "/api/sentry/devices/\(machineID)/" + (deviceID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? deviceID)
+        let _: EmptyResponse = try await send("DELETE", path, body: Optional<String>.none)
+    }
+
+    func devices() async throws -> DevicesResponse { try await get("/api/devices") }
+    func signOutDevice(id: String) async throws {
+        let _: EmptyResponse = try await send("DELETE", "/api/devices/\(id)", body: Optional<String>.none)
+    }
+
+    func directory() async throws -> DirectoryResponse { try await get("/api/people/directory") }
+    func activity() async throws -> ActivityResponse { try await get("/api/activity") }
+    func presence() async throws -> PresenceResponse { try await get("/api/presence") }
+
+    func reportPresence(home: Bool) async throws {
+        struct Body: Encodable { let home: Bool }
+        let _: EmptyResponse = try await send("POST", "/api/presence", body: Body(home: home))
+    }
+
+    func power(node: String, kind: String, vmid: Int, action: String) async throws {
+        let _: EmptyResponse = try await send("POST", "/api/guests/\(node)/\(kind)/\(vmid)/\(action)", body: Optional<String>.none, timeout: 30)
+    }
+
     func cameras() async throws -> CamerasResponse { try await get("/api/cameras") }
     func cameraEvents() async throws -> CameraEventsResponse { try await get("/api/cameras/events") }
 
@@ -184,7 +258,15 @@ final class DAXAPIClient {
             request.httpBody = try (raw ? Self.rawEncoder : encoder).encode(body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        let (data, response) = try await session.data(for: request)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let error as URLError where method == "GET" && error.code != .cancelled {
+            // Unreachable: show the last known answer, and let the app say it isn't live.
+            guard let (cached, _) = OfflineCache.load(path: path, config: config) else { throw error }
+            return try (raw ? Self.rawDecoder : decoder).decode(T.self, from: cached)
+        }
         guard let http = response as? HTTPURLResponse else { throw DAXAPIError.invalidResponse }
         if http.statusCode == 401 { throw DAXAPIError.unauthorized }
         if http.statusCode == 403 { throw DAXAPIError.forbidden }
@@ -194,6 +276,8 @@ final class DAXAPIClient {
         if T.self == EmptyResponse.self, data.isEmpty || data == Data("null".utf8) {
             return EmptyResponse() as! T
         }
-        return try (raw ? Self.rawDecoder : decoder).decode(T.self, from: data)
+        let decoded = try (raw ? Self.rawDecoder : decoder).decode(T.self, from: data)
+        if method == "GET" { OfflineCache.save(data, path: path, config: config) }
+        return decoded
     }
 }

@@ -2,6 +2,8 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject var app: DAXAppState
+    @State private var confirmDeletion = false
+    @State private var deletionMessage: String?
     @AppStorage(ContextProvider.shareLocationKey) private var shareLocation = true
     @AppStorage(ContextProvider.shareCalendarKey) private var shareCalendar = true
     @State private var confirmUnlink = false
@@ -57,13 +59,29 @@ struct SettingsView: View {
                 Text("When on, each question includes your current location and the next three days of events and open reminders, sent only to your gateway.")
             }
 
-            if app.isOwner && (DemoMode.isOn ? app.viewAs == nil : true) {
+            Section {
+                HomePresenceRows(presence: app.homePresence)
+                NavigationLink { DevicesView() } label: {
+                    Label(app.canManagePeople ? "Signed-in devices" : "My devices", systemImage: "iphone.gen3")
+                }
+                NavigationLink { ActivityView() } label: {
+                    Label(app.isOwner && app.viewAs == nil ? "Activity" : "My activity", systemImage: "clock.arrow.circlepath")
+                }
+            } header: {
+                Text("Home & activity")
+            } footer: {
+                Text("Uses one area about 150 m around home. Your phone only reports arriving and leaving, never where you are. Needs location set to Always.")
+            }
+
+            if app.canManagePeople {
             Section("Household") {
                 NavigationLink { PeopleView() } label: {
                     Label("People & Access", systemImage: "person.2.fill")
                 }
-                NavigationLink { RoutinesView() } label: {
-                    Label("Routines", systemImage: "sparkles")
+                if app.actingAsOwner {
+                    NavigationLink { RoutinesView() } label: {
+                        Label("Routines", systemImage: "sparkles")
+                    }
                 }
             }
             }
@@ -71,6 +89,15 @@ struct SettingsView: View {
             Section("Privacy") {
                 NavigationLink("Permissions & Privacy") {
                     DeviceDataAccessView(permissions: app.permissions)
+                }
+            }
+
+            if !(app.isOwner && app.viewAs == nil) {
+                Section {
+                    Button("Delete my data", role: .destructive) { confirmDeletion = true }
+                    if let deletionMessage { Text(deletionMessage).font(.footnote).foregroundStyle(.secondary) }
+                } footer: {
+                    Text("Ends your access on every device straight away. Your inbox, lists and reminders are deleted from the owner's server after 180 days. The owner may keep some records longer where the law requires it.")
                 }
             }
 
@@ -88,6 +115,13 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
+        .confirmationDialog("Delete your data?", isPresented: $confirmDeletion, titleVisibility: .visible) {
+            Button("Delete my data", role: .destructive) {
+                Task { deletionMessage = await app.requestMyDeletion() }
+            }
+        } message: {
+            Text("You'll be signed out on every device and need a new invite to come back.")
+        }
         .confirmationDialog("Unpair from the gateway?", isPresented: $confirmUnlink, titleVisibility: .visible) {
             Button("Unpair", role: .destructive) { app.unlink() }
         } message: {
@@ -100,5 +134,19 @@ struct SettingsView: View {
         let version = info?["CFBundleShortVersionString"] as? String ?? "?"
         let build = info?["CFBundleVersion"] as? String ?? "?"
         return "\(version) (\(build))"
+    }
+}
+
+private struct HomePresenceRows: View {
+    @ObservedObject var presence: HomePresence
+
+    var body: some View {
+        Toggle("Tell DAX when I'm home", isOn: Binding(get: { presence.enabled }, set: { presence.setEnabled($0) }))
+        if presence.enabled {
+            Button("Set home to where I am now") { presence.setHomeHere() }
+        }
+        if let error = presence.lastError {
+            Text(error).font(.footnote).foregroundStyle(.orange)
+        }
     }
 }

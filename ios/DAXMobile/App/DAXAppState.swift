@@ -19,6 +19,8 @@ final class DAXAppState: ObservableObject {
     @Published var lastRefresh: Date?
     @Published var connectionError: String?
     @Published var isRefreshing = false
+    /// Set when the gateway couldn't be reached and the screens show the last known state.
+    @Published var offlineSince: Date?
 
     // Home Assistant
     @Published var home: HomeResponse?
@@ -56,13 +58,47 @@ final class DAXAppState: ObservableObject {
     // everyone else joins with an invite and gets only what the owner allowed.
     @Published var me: DAXUser?
     @Published var isOwner = true
+    @Published var managesPeople = false       // an admin the owner allowed to manage people
+    @Published var canEmergencySignout = false // an admin the owner allowed to sign out the owner's devices
+
+    /// The owner using the app (in demo: not previewing someone else).
+    var actingAsOwner: Bool { DemoMode.isOn ? viewAs == nil : isOwner }
+
+    var canManagePeople: Bool {
+        if actingAsOwner { return true }
+        guard let user = actingUser else { return false }
+        return DemoMode.isOn ? (user.role == .admin && user.permissions[DAXUser.managePeople] == true) : managesPeople
+    }
     @Published var withinSchedule = true
     /// Demo mode only: preview the app as another person would see it.
-    @Published var viewAs: DAXUser?
+    @Published var viewAs: DAXUser? {
+        didSet {
+            guard DemoMode.isOn, oldValue?.id != viewAs?.id else { return }
+            DemoMode.personID = viewAs?.id
+            loadPersonDemoData()
+        }
+    }
+
+    /// Each previewed person gets their own sample Inbox, lists and Ask DAX history.
+    private func loadPersonDemoData() {
+        let id = viewAs?.id ?? "owner"
+        inbox = LocalStore.load([InboxItem].self, "inbox") ?? DemoMode.inbox(for: id)
+        lists = LocalStore.load([DAXList].self, "lists") ?? DemoMode.lists(for: id)
+        conversations = LocalStore.load([Conversation].self, "conversations") ?? DemoMode.conversations(for: id)
+        chat = []
+        currentConversationID = nil
+        revealedSensitive = []
+    }
     /// An invite link that was opened (daxmobile://join?server=…&code=…), waiting to be used.
     @Published var pendingJoin: JoinLink?
 
-    struct JoinLink: Equatable { let server: String; let code: String }
+    // Activity, presence, sharing
+    @Published var activity: [ActivityEvent] = []
+    @Published var presence: [PresencePerson] = []
+    @Published var directory: [DirectoryPerson] = []
+    let homePresence = HomePresence()
+
+    struct JoinLink: Equatable { let server: String; let code: String; var via: String? = nil }
 
     func handle(_ url: URL) {
         guard url.scheme == "daxmobile", url.host == "join",
@@ -74,7 +110,7 @@ final class DAXAppState: ObservableObject {
             DemoMode.setEnabled(false)
             unlink()
         }
-        pendingJoin = JoinLink(server: server, code: code)
+        pendingJoin = JoinLink(server: server, code: code, via: items.first(where: { $0.name == "via" })?.value)
     }
 
     // People & Access, Routines
@@ -98,7 +134,14 @@ final class DAXAppState: ObservableObject {
     private var client: DAXAPIClient?
 
     init() {
-        places.activeLists = { [weak self] in self?.lists ?? [] }
+        places.wantedPlaces = { [weak self] in await self?.placesDAXWants() ?? [] }
+        places.decide = { [weak self] kind, name, speed in await self?.askDAXAboutPlace(kind, name: name, speed: speed) }
+        homePresence.report = { [weak self] home in self?.reportPresence(home: home) }
+        // Routines saved by older versions keep their text; refresh the wording of the ones the app owns.
+        if let fresh = DemoMode.defaultRoutines.first(where: { $0.id == "places" }),
+           let i = routines.firstIndex(where: { $0.id == "places" }) {
+            routines[i].name = fresh.name; routines[i].detail = fresh.detail; routines[i].trigger = fresh.trigger
+        }
         if DemoMode.isOn {
             loadDemo()
         } else {
@@ -119,24 +162,31 @@ final class DAXAppState: ObservableObject {
         guests = DemoMode.guests
         monitors = DemoMode.monitors
         alerts = DemoMode.alerts
-        conversations = LocalStore.load([Conversation].self, "conversations") ?? DemoMode.conversations
+        conversations = LocalStore.load([Conversation].self, "conversations") ?? DemoMode.conversations(for: "owner")
         chat = []
         if DemoMode.isScreenshotRun, let first = conversations.first {
             chat = first.messages
             currentConversationID = first.id
         }
         home = DemoMode.home
-        inbox = LocalStore.load([InboxItem].self, "inbox") ?? DemoMode.inbox
+        inbox = LocalStore.load([InboxItem].self, "inbox") ?? DemoMode.inbox(for: "owner")
         links = LocalStore.load([QuickLink].self, "links") ?? DemoMode.links
         cameras = DemoMode.cameras
         cameraEvents = DemoMode.cameraEvents
-        lists = LocalStore.load([DAXList].self, "lists") ?? DemoMode.lists
+        lists = LocalStore.load([DAXList].self, "lists") ?? DemoMode.lists(for: "owner")
         people = LocalStore.load([DAXUser].self, "people-v2") ?? DemoMode.people
         routines = LocalStore.load([Routine].self, "routines") ?? DemoMode.routines
         ops = DemoMode.ops
+        presence = DemoMode.presence
+        activity = DemoMode.activity
+        backupStatus = DemoMode.backupStatus
+        if UserDefaults.standard.bool(forKey: "DAXOffline") { offlineSince = Date().addingTimeInterval(-3 * 3600 - 600) }
         if DemoMode.isScreenshotRun {
             selectedTab = DemoMode.tab
-            if let id = UserDefaults.standard.string(forKey: "DAXViewAs") { viewAs = people.first { $0.id == id } }
+            if let id = UserDefaults.standard.string(forKey: "DAXViewAs") {
+                viewAs = people.first { $0.id == id }
+                if let first = conversations.first, DemoMode.screen == nil { chat = first.messages; currentConversationID = first.id }
+            }
         }
         lastRefresh = Date()
     }
@@ -175,6 +225,8 @@ final class DAXAppState: ObservableObject {
 
     func unlink() {
         DAXServerConfig.clear()
+        OfflineCache.wipe()
+        offlineSince = nil
         config = nil
         client = nil
         summary = nil; nodes = []; guests = []; monitors = []; alerts = []; chat = []; home = nil
@@ -216,11 +268,27 @@ final class DAXAppState: ObservableObject {
         defer { isRefreshing = false }
 
         var errors: [String] = []
+        OfflineCache.beginRefresh()
+        defer {
+            offlineSince = OfflineCache.takeServedSince()
+            if offlineSince != nil { connectionError = nil }      // the banner explains it
+        }
         // Who am I? Everything else depends on this person's permissions.
         do {
             let identity = try await client.me()
+            // The master key is only for pairing: swap it for this phone's own key, which can be signed out.
+            if identity.usingMasterKey == true, let config,
+               let token = try? await client.ownerDevice(name: UIDevice.current.name).token {
+                let swapped = DAXServerConfig(baseURL: config.baseURL, token: token)
+                swapped.save()
+                apply(swapped)
+                isRefreshing = false
+                return await refresh()
+            }
             me = identity.user
             isOwner = identity.isOwner
+            managesPeople = identity.canManagePeople ?? identity.isOwner
+            canEmergencySignout = identity.canEmergencySignout ?? false
             withinSchedule = identity.withinSchedule
         } catch DAXAPIError.unauthorized {
             connectionError = "This phone was signed out by the owner. Pair again with a new invite."
@@ -287,7 +355,9 @@ final class DAXAppState: ObservableObject {
             saveListsLocally()
         }
 
-        if isOwner, let remote = try? await client.users().users { people = remote }
+        if canManagePeople, let remote = try? await client.users().users { people = remote }
+        if can("app.lists"), let remote = try? await client.directory().people { directory = remote }
+        if canSeePresence, let remote = try? await client.presence().people { presence = remote }
 
         connectionError = errors.first
         if errors.count < 5 { lastRefresh = Date() }
@@ -324,6 +394,10 @@ final class DAXAppState: ObservableObject {
 
     /// A direct tap on a device tile. Unlocking and opening ask for Face ID first.
     func perform(_ entity: HomeEntity, action: String, value: Double? = nil) async {
+        if offlineSince != nil {
+            homeError = "DAX isn't reachable right now, so \(entity.name) wasn't changed."
+            return
+        }
         if Self.sensitiveActions.contains("\(entity.domain).\(action)") {
             guard case .success = await BiometricAuth.authenticate(reason: "\(action.capitalized) \(entity.name)") else { return }
         }
@@ -409,7 +483,7 @@ final class DAXAppState: ObservableObject {
             isSending = true
             try? await Task.sleep(nanoseconds: 700_000_000)
             isSending = false
-            var reply = DemoMode.reply(to: trimmed)
+            var reply = DemoMode.reply(to: trimmed, person: viewAs?.id ?? "owner")
             let lower = trimmed.lowercased()
             if let addRange = lower.range(of: "add "), lower.distance(from: lower.startIndex, to: addRange.lowerBound) <= 7,
                let toRange = lower.range(of: " to ", options: .backwards), toRange.lowerBound > addRange.upperBound {
@@ -437,6 +511,7 @@ final class DAXAppState: ObservableObject {
                                     pendingActions: response.pendingActions ?? [], viaVoice: viaVoice))
             saveConversation()
             lastChatActivity = Date()
+            if response.toolsUsed.contains(where: { $0.contains("errand") || $0.contains("list") }) { places.listsChanged() }
             return response.reply
         } catch {
             chatError = error.localizedDescription
@@ -491,8 +566,104 @@ final class DAXAppState: ObservableObject {
         saveListsLocally()
     }
 
-    func createList(_ title: String, place: PlaceKind?) {
-        let list = DAXList(title: title, place: place)
+    // MARK: Sharing lists
+
+    /// The person using the app right now (or being previewed).
+    var currentPersonID: String { viewAs?.id ?? me?.id ?? "owner" }
+
+    func ownsList(_ list: DAXList) -> Bool { (list.ownerId ?? currentPersonID) == currentPersonID }
+
+    var shareablePeople: [DirectoryPerson] {
+        let everyone = DemoMode.isOn || directory.isEmpty
+            ? people.map { DirectoryPerson(id: $0.id, firstName: $0.firstName, lastName: $0.lastName) }
+            : directory
+        return everyone.filter { $0.id != currentPersonID }
+    }
+
+    func personName(_ id: String?) -> String {
+        guard let id else { return "someone" }
+        let name = directory.first { $0.id == id }?.firstName ?? people.first { $0.id == id }?.firstName
+        guard let name, !name.isEmpty, name != "You" else { return id == "owner" ? "the owner" : "someone" }
+        return name
+    }
+
+    func setShared(_ shared: Bool, with personID: String, list: DAXList) {
+        mutateList(list.id) { list in
+            var set = Set(list.sharedWith ?? [])
+            if shared { set.insert(personID) } else { set.remove(personID) }
+            list.sharedWith = set.sorted()
+        }
+    }
+
+    // MARK: Places (DAX decides)
+
+    private var listPlaces: Set<PlaceKind> { Set(lists.compactMap { $0.remaining.isEmpty ? nil : $0.place }) }
+
+    func placesDAXWants() async -> Set<PlaceKind> {
+        if !DemoMode.isOn, let client, let remote = try? await client.placesToWatch().places {
+            return Set(remote.compactMap(PlaceKind.init(rawValue:)))
+        }
+        return listPlaces
+    }
+
+    func askDAXAboutPlace(_ kind: PlaceKind, name: String, speed: Double?) async -> PlaceDecision? {
+        if !DemoMode.isOn, let client {
+            return try? await client.passing(place: kind.rawValue, name: name, speed: speed)
+        }
+        // Demo: what DAX might say.
+        let needed = lists.filter { $0.place == kind && !$0.remaining.isEmpty }
+        guard !needed.isEmpty else { return nil }
+        let items = needed.flatMap { $0.remaining.map(\.text) }
+        return PlaceDecision(notify: true, title: "\(name) is right here",
+                             body: "You still need \(items.prefix(4).joined(separator: ", ")). Want to stop?")
+    }
+
+    // MARK: Activity & presence
+
+    var canSeePresence: Bool { can("app.presence") }
+
+    func loadActivity() async {
+        if DemoMode.isOn {
+            let id = viewAs?.id
+            activity = DemoMode.activity.filter { id == nil || $0.userId == id }
+            return
+        }
+        if let client, let events = try? await client.activity().events { activity = events }
+    }
+
+    func reportPresence(home: Bool) {
+        guard !DemoMode.isOn, let client else { return }
+        Task { try? await client.reportPresence(home: home) }
+    }
+
+    /// Start, shut down, reboot or force-stop a VM or container, after Face ID.
+    func power(_ guest: ProxmoxGuest, action: String) async -> String {
+        let verb = ["start": "Starting", "shutdown": "Shutting down", "reboot": "Rebooting", "stop": "Stopping"][action] ?? action
+        guard case .success = await BiometricAuth.authenticate(reason: "\(verb) \(guest.name)") else {
+            return "Not confirmed, nothing was changed."
+        }
+        if DemoMode.isOn {
+            if let i = guests.firstIndex(where: { $0.id == guest.id }) {
+                guests[i].status = (action == "start" || action == "reboot") ? "running" : "stopped"
+            }
+            return "\(verb) \(guest.name). (Demo: nothing was sent.)"
+        }
+        guard let client else { return "Not connected." }
+        do {
+            try await client.power(node: guest.node, kind: guest.type, vmid: guest.vmid, action: action)
+            Task { try? await Task.sleep(for: .seconds(4)); await refresh() }
+            return "\(verb) \(guest.name). It can take a minute."
+        } catch DAXAPIError.forbidden {
+            return "You don't have permission to do that."
+        } catch {
+            return "Proxmox didn't accept that: \(error.localizedDescription)"
+        }
+    }
+
+    func createList(_ title: String, place: PlaceKind?, sharedWith: [String] = []) {
+        var list = DAXList(title: title, place: place)
+        list.ownerId = currentPersonID
+        list.sharedWith = sharedWith.isEmpty ? nil : sharedWith
         lists.insert(list, at: 0)
         mutateList(list.id) { _ in }
     }
@@ -571,6 +742,7 @@ final class DAXAppState: ObservableObject {
             AccessResource(id: "app.askdax", name: "Ask DAX", group: "App", icon: "bubble.left.and.text.bubble.right.fill"),
             AccessResource(id: "app.inbox", name: "Inbox", group: "App", icon: "tray.fill"),
             AccessResource(id: "app.systems", name: "Systems and servers", group: "App", icon: "server.rack"),
+            AccessResource(id: "app.presence", name: "Who's home", group: "App", icon: "house.and.flag.fill"),
         ]
         list += cameras.map { AccessResource(id: "camera.\($0.name)", name: $0.displayName, group: "Cameras", icon: "video") }
         if let entities = home?.entities {
@@ -611,11 +783,214 @@ final class DAXAppState: ObservableObject {
         }
     }
 
+    /// Removing someone ends their access now; the gateway keeps their data for 180 days.
     func removePerson(_ user: DAXUser) {
         guard user.role != .owner else { return }
-        people.removeAll { $0.id == user.id }
+        if let i = people.firstIndex(where: { $0.id == user.id }) {
+            people[i].active = false
+            people[i].deletion = DAXUser.DeletionRequest(requestedAt: Date(), purgeAfter: Date().addingTimeInterval(180 * 86_400))
+        }
         LocalStore.save(people, "people-v2")
-        if !DemoMode.isOn, let client { Task { try? await client.deleteUser(id: user.id) } }
+        if !DemoMode.isOn, let client {
+            Task {
+                try? await client.deleteUser(id: user.id)
+                if let remote = try? await client.users().users { people = remote }
+            }
+        }
+    }
+
+    func setDeletionHold(_ hold: Bool, reason: String, for user: DAXUser) async {
+        let reason = reason.trimmingCharacters(in: .whitespaces)
+        if !DemoMode.isOn, let client,
+           let saved = try? await client.setDeletionHold(userID: user.id, hold: hold, reason: reason.isEmpty ? nil : reason) {
+            replacePerson(saved)
+        } else if DemoMode.isOn, let i = people.firstIndex(where: { $0.id == user.id }) {
+            people[i].deletion?.hold = hold
+            people[i].deletion?.holdReason = hold && !reason.isEmpty ? reason : nil
+            LocalStore.save(people, "people-v2")
+        }
+    }
+
+    func cancelDeletion(for user: DAXUser) async {
+        if !DemoMode.isOn, let client, let saved = try? await client.cancelDeletion(userID: user.id) {
+            replacePerson(saved)
+        } else if DemoMode.isOn, let i = people.firstIndex(where: { $0.id == user.id }) {
+            people[i].deletion = nil
+            LocalStore.save(people, "people-v2")
+        }
+    }
+
+    private func replacePerson(_ user: DAXUser) {
+        if let i = people.firstIndex(where: { $0.id == user.id }) { people[i] = user } else { people.append(user) }
+        LocalStore.save(people, "people-v2")
+    }
+
+    /// "Delete my data": ends this person's access now; the owner's server deletes the data after 180 days.
+    func requestMyDeletion() async -> String? {
+        guard case .success = await BiometricAuth.authenticate(reason: "Delete your DAX data") else { return "Not confirmed." }
+        if DemoMode.isOn { return "In demo mode nothing is sent. For real, you'd be signed out now." }
+        guard let client else { return "Not connected." }
+        do {
+            try await client.requestDeletion()
+            unlink()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    // MARK: Sentry
+
+    @Published var sentry: SentryOverview?
+    @Published var sentryDevices: [SentryDeviceDecision] = []
+    @Published var sentryError: String?
+
+    var canSeeSentry: Bool {
+        if actingAsOwner { return true }
+        return actingUser?.role == .admin
+    }
+
+    var gatewayAddress: String { config?.baseURL.absoluteString ?? "https://YOUR-GATEWAY" }
+
+    func loadSentry() async {
+        if DemoMode.isOn { if sentry == nil { sentry = DemoMode.sentry }; return }
+        if let client, let overview = try? await client.sentry() { sentry = overview }
+    }
+
+    func loadSentryDevices() async {
+        if DemoMode.isOn { if sentryDevices.isEmpty { sentryDevices = DemoMode.sentryDevices }; return }
+        if let client, let list = try? await client.sentryDevices().devices { sentryDevices = list }
+    }
+
+    func decideSentryDevice(machineID: String, deviceID: String, kind: String, description: String?,
+                            decision: String, note: String) async -> Bool {
+        let note = note.trimmingCharacters(in: .whitespaces)
+        guard case .success = await BiometricAuth.authenticate(
+            reason: decision == "allow" ? "Approve this device" : "Deny this device") else { return false }
+        alerts.removeAll { $0.sentry?.deviceId == deviceID && (machineID == "*" || $0.sentry?.machineId == machineID) }
+        if DemoMode.isOn {
+            let name = machineID == "*" ? "All machines" : sentry?.machines.first { $0.id == machineID }?.name
+            sentryDevices.removeAll { $0.machineId == machineID && $0.deviceId == deviceID }
+            sentryDevices.insert(SentryDeviceDecision(machineId: machineID, deviceId: deviceID, kind: kind, description: description,
+                                                      decision: decision, note: note.isEmpty ? nil : note, decidedAt: Date(), machine: name), at: 0)
+            if decision == "allow", let overview = sentry {
+                sentry = SentryOverview(machines: overview.machines,
+                                        unknown: overview.unknown.filter { $0.deviceId != deviceID }, events: overview.events)
+            }
+            return true
+        }
+        guard let client else { return false }
+        do {
+            try await client.decideSentry(machineID: machineID, deviceID: deviceID, kind: kind, decision: decision,
+                                          description: description, note: note.isEmpty ? nil : note)
+            await loadSentry(); await loadSentryDevices()
+            await refresh()
+            return true
+        } catch {
+            sentryError = error.localizedDescription
+            return false
+        }
+    }
+
+    func forgetSentryDevice(_ device: SentryDeviceDecision) async {
+        if DemoMode.isOn { sentryDevices.removeAll { $0.id == device.id }; return }
+        guard let client else { return }
+        try? await client.forgetSentry(machineID: device.machineId, deviceID: device.deviceId)
+        await loadSentryDevices()
+    }
+
+    func setSentry(_ machine: SentryMachine, learning: Bool? = nil, enforce: Bool? = nil) async {
+        if !DemoMode.isOn, let client {
+            if let learning { try? await client.setSentry(id: machine.id, setting: "learn", on: learning) }
+            if let enforce { try? await client.setSentry(id: machine.id, setting: "enforce", on: enforce) }
+            await loadSentry()
+            return
+        }
+        guard let overview = sentry, let i = overview.machines.firstIndex(where: { $0.id == machine.id }) else { return }
+        var machines = overview.machines
+        if let learning { machines[i].learning = learning }
+        if let enforce { machines[i].enforce = enforce }
+        sentry = SentryOverview(machines: machines, unknown: overview.unknown, events: overview.events)
+    }
+
+    func removeSentryMachine(_ machine: SentryMachine) async -> Bool {
+        guard case .success = await BiometricAuth.authenticate(reason: "Remove \(machine.name) from Sentry") else { return false }
+        if !DemoMode.isOn, let client {
+            guard (try? await client.removeSentry(id: machine.id)) != nil else { return false }
+            await loadSentry()
+            return true
+        }
+        if let overview = sentry {
+            sentry = SentryOverview(machines: overview.machines.filter { $0.id != machine.id },
+                                    unknown: overview.unknown, events: overview.events)
+        }
+        return true
+    }
+
+    func enrollSentryMachine(_ name: String) async throws -> SentryEnrollResponse {
+        if DemoMode.isOn {
+            let machine = SentryMachine(id: UUID().uuidString, name: name, platform: nil, createdAt: Date(), lastSeen: nil,
+                                        learning: true, trustedCount: 0, enforce: false, online: false)
+            if let overview = sentry {
+                sentry = SentryOverview(machines: overview.machines + [machine], unknown: overview.unknown, events: overview.events)
+            }
+            return SentryEnrollResponse(machine: machine, key: "sentry_DEMO-not-a-real-key")
+        }
+        guard let client else { throw DAXAPIError.invalidResponse }
+        let result = try await client.enrollSentry(name: name)
+        await loadSentry()
+        return result
+    }
+
+    // MARK: Signed-in devices
+
+    @Published var devices: [SignedInDevice] = []
+
+    func loadDevices() async {
+        if DemoMode.isOn {
+            let all = DemoMode.devices
+            devices = canManagePeople ? all : all.filter { $0.userId == currentPersonID }
+            return
+        }
+        if let client, let list = try? await client.devices().devices { devices = list }
+    }
+
+    func signOut(_ device: SignedInDevice) async -> String? {
+        guard case .success = await BiometricAuth.authenticate(reason: "Sign out \(device.name)") else { return "Not confirmed." }
+        if DemoMode.isOn {
+            devices.removeAll { $0.id == device.id }
+            return nil
+        }
+        guard let client else { return "Not connected." }
+        do {
+            try await client.signOutDevice(id: device.id)
+            if device.thisDevice { unlink(); return nil }
+            await loadDevices()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    // MARK: Backups
+
+    @Published var backupStatus: BackupStatus?
+
+    func loadBackups() async {
+        if DemoMode.isOn { return }
+        if let client, let status = try? await client.backups() { backupStatus = status }
+    }
+
+    func backupNow() async -> String {
+        if DemoMode.isOn { return "Demo: no backup was taken." }
+        guard let client else { return "Not connected." }
+        do {
+            let item = try await client.backupNow()
+            await loadBackups()
+            return "Backed up (\(formatBytes(Double(item.size))))."
+        } catch {
+            return "Backup failed: \(error.localizedDescription)"
+        }
     }
 
     /// A one-time invite for someone, as a link the Camera app or a tap opens:
@@ -637,7 +1012,8 @@ final class DAXAppState: ObservableObject {
         parts.scheme = "daxmobile"
         parts.host = "join"
         parts.queryItems = [URLQueryItem(name: "server", value: config?.baseURL.absoluteString ?? DemoMode.config.baseURL.absoluteString),
-                            URLQueryItem(name: "code", value: code)]
+                            URLQueryItem(name: "code", value: code),
+                            URLQueryItem(name: "via", value: ConnectionMethod.current.rawValue)]
         return (code, parts.url!, expires)
     }
 

@@ -113,4 +113,13 @@ class AlertStore:
             "source": row["source"],
             "created_at": row["created_at"],
             "acknowledged": bool(row["acknowledged"]),
+            "sentry": _sentry_ref(row["dedupe_key"]),
         }
+
+
+def _sentry_ref(dedupe_key: str | None) -> dict | None:
+    """Sentry alerts point at the device they're about, so the app can offer Approve / Deny."""
+    if not dedupe_key or not dedupe_key.startswith("sentry:"):
+        return None
+    _, machine_id, device_id = dedupe_key.split(":", 2)
+    return {"machine_id": machine_id, "device_id": device_id}

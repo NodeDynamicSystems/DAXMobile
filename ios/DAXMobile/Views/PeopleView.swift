@@ -18,11 +18,24 @@ struct DAXUser: Codable, Identifiable, Hashable {
     var createdAt = Date()
     var lastSeen: Date? = nil
     var devices: Int? = nil          // signed-in phones (from the gateway)
+    var deletion: DeletionRequest? = nil
+
+    struct DeletionRequest: Codable, Hashable {
+        var requestedAt: Date
+        var purgeAfter: Date
+        var hold = false
+        var holdReason: String? = nil
+
+        enum CodingKeys: String, CodingKey {
+            case hold
+            case requestedAt = "requested_at", purgeAfter = "purge_after", holdReason = "hold_reason"
+        }
+    }
 
     // Spelled out (snake_case) because the gateway uses these names and the API client
     // decodes people without key conversion, so permission keys stay exactly as written.
     enum CodingKeys: String, CodingKey {
-        case id, role, photo, permissions, schedule, active, devices
+        case id, role, photo, permissions, schedule, active, devices, deletion
         case firstName = "first_name", lastName = "last_name", photoSource = "photo_source"
         case faceEnrolled = "face_enrolled", createdAt = "created_at", lastSeen = "last_seen"
     }
@@ -41,6 +54,9 @@ struct DAXUser: Codable, Identifiable, Hashable {
             }
         }
     }
+
+    static let managePeople = "people.manage"
+    static let emergencySignout = "owner.emergency_signout"
 
     var fullName: String { "\(firstName) \(lastName)".trimmingCharacters(in: .whitespaces) }
     var initials: String { "\(firstName.prefix(1))\(lastName.prefix(1))".uppercased() }
@@ -88,7 +104,7 @@ struct PeopleView: View {
                     Button { editing = user } label: { PersonRow(user: user) }
                         .buttonStyle(.plain)
                         .swipeActions {
-                            if user.role != .owner {
+                            if user.role != .owner, app.actingAsOwner || (user.role != .admin && user.id != app.actingUser?.id) {
                                 Button("Remove", role: .destructive) { app.removePerson(user) }
                             }
                         }
@@ -96,6 +112,14 @@ struct PeopleView: View {
             } footer: {
                 Text("While your server is offline, people and permissions are saved on this iPhone. Once it's back, the gateway stores them and enforces them for every device, so a modified app can't get around them.")
             }
+        }
+        .safeAreaInset(edge: .bottom) {
+            NavigationLink { ConnectionMethodView() } label: {
+                Label("How people connect: \(ConnectionMethod.current.title)", systemImage: "network")
+                    .font(.footnote).padding(10).frame(maxWidth: .infinity)
+                    .background(.regularMaterial, in: Capsule())
+            }
+            .padding(.horizontal).padding(.bottom, 6)
         }
         .navigationTitle("People & Access")
         .toolbar {
@@ -120,7 +144,9 @@ struct PersonRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(user.fullName.isEmpty ? "New person" : user.fullName).font(.body.weight(.semibold))
-                    if !user.active {
+                    if let deletion = user.deletion {
+                        Text(deletion.hold ? "On hold" : "Leaving").font(.caption2.bold()).foregroundStyle(.red)
+                    } else if !user.active {
                         Text("Suspended").font(.caption2.bold()).foregroundStyle(.orange)
                     }
                 }
@@ -176,6 +202,8 @@ struct PersonEditorView: View {
     @State private var showInvite = false
 
     private var isOwner: Bool { user.role == .owner }
+    /// A people manager (not the owner) can look at admins but not change them.
+    private var readOnly: Bool { !app.actingAsOwner && (user.role == .owner || user.role == .admin) }
     private var isNew: Bool { !app.people.contains { $0.id == user.id } }
 
     var body: some View {
@@ -193,6 +221,15 @@ struct PersonEditorView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .listRowBackground(Color.clear)
+            }
+
+            if readOnly {
+                Section {
+                    Label("Only the owner can change admins.", systemImage: "lock.fill").foregroundStyle(.secondary)
+                }
+            }
+            if let deletion = user.deletion, app.actingAsOwner {
+                DeletionSection(user: $user, deletion: deletion)
             }
 
             Section("Name") {
@@ -214,10 +251,26 @@ struct PersonEditorView: View {
             if !isOwner {
                 Section {
                     Picker("Role", selection: Binding(get: { user.role }, set: applyRole)) {
-                        ForEach(DAXUser.Role.allCases.filter { $0 != .owner }) { Text($0.title).tag($0) }
+                        ForEach(DAXUser.Role.allCases.filter { $0 != .owner && ($0 != .admin || app.actingAsOwner || user.role == .admin) }) {
+                            Text($0.title).tag($0)
+                        }
+                    }
+                    if user.role == .admin && app.actingAsOwner {
+                        Toggle(isOn: Binding(
+                            get: { user.permissions[DAXUser.managePeople] ?? false },
+                            set: { user.permissions[DAXUser.managePeople] = $0 })) {
+                            Label("Can manage people", systemImage: "person.2.badge.gearshape.fill")
+                        }
+                        Toggle(isOn: Binding(
+                            get: { user.permissions[DAXUser.emergencySignout] ?? false },
+                            set: { user.permissions[DAXUser.emergencySignout] = $0 })) {
+                            Label("Can sign out my devices in an emergency", systemImage: "exclamationmark.shield.fill")
+                        }
                     }
                 } footer: {
-                    Text(user.role.summary)
+                    Text(user.role == .admin
+                         ? "Everything except managing people. Turn on Can manage people to let them add, invite and change members and guests. The emergency switch lets them sign out your phone if it's lost, and you're alerted when they do. Only you can change admins."
+                         : user.role.summary)
                 }
 
                 ForEach(app.accessGroups, id: \.self) { group in
@@ -294,6 +347,7 @@ struct PersonEditorView: View {
                 }
             }
         }
+        .disabled(readOnly)
         .navigationTitle(isNew ? "Add person" : user.fullName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -303,7 +357,7 @@ struct PersonEditorView: View {
                     app.savePerson(user)
                     dismiss()
                 }
-                .disabled(user.firstName.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(readOnly || user.firstName.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
         .confirmationDialog("Remove \(user.fullName)?", isPresented: $confirmRemove, titleVisibility: .visible) {
@@ -312,7 +366,7 @@ struct PersonEditorView: View {
                 dismiss()
             }
         } message: {
-            Text("They lose access immediately. Their face data is deleted from your server.")
+            Text("They lose access immediately. Their inbox, lists and face data stay on your server for 180 days, then are deleted, unless you put them on hold.")
         }
         .sheet(isPresented: $showInvite) {
             NavigationStack { InviteView(user: user) }
@@ -337,8 +391,12 @@ struct PersonEditorView: View {
     }
 
     private func applyRole(_ role: DAXUser.Role) {
+        let manages = user.permissions[DAXUser.managePeople]
+        let emergency = user.permissions[DAXUser.emergencySignout]
         user.role = role
         if role != .custom { user.permissions = app.presetPermissions(for: role) }
+        if role == .admin, let manages { user.permissions[DAXUser.managePeople] = manages }
+        if role == .admin, let emergency { user.permissions[DAXUser.emergencySignout] = emergency }
         if role == .guest && user.schedule == nil { user.schedule = AccessSchedule() }
     }
 }
@@ -414,7 +472,13 @@ struct MeResponse: Decodable {
     let user: DAXUser
     let isOwner: Bool
     let withinSchedule: Bool
-    enum CodingKeys: String, CodingKey { case user, isOwner = "is_owner", withinSchedule = "within_schedule" }
+    let canManagePeople: Bool?
+    let usingMasterKey: Bool?
+    let canEmergencySignout: Bool?
+    enum CodingKeys: String, CodingKey {
+        case user, isOwner = "is_owner", withinSchedule = "within_schedule", canManagePeople = "can_manage_people"
+        case usingMasterKey = "using_master_key", canEmergencySignout = "can_emergency_signout"
+    }
 }
 
 struct UsersResponse: Decodable { let users: [DAXUser] }
@@ -451,18 +515,20 @@ struct InviteView: View {
                         .textSelection(.enabled)
                     Text("Single use · expires \(invite.expires.formatted(date: .abbreviated, time: .shortened))")
                         .font(.caption).foregroundStyle(.secondary)
-                    ShareLink(item: invite.link,
-                              message: Text("Here's your DAXMobile invite. Install DAXMobile from the TestFlight link I sent, then open this.")) {
+                    ShareLink(item: invite.link, message: Text(ConnectionMethod.current.shareMessage)) {
                         Label("Share invite", systemImage: "square.and.arrow.up")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
 
                     VStack(alignment: .leading, spacing: 8) {
-                        step("1", "Install the DAXMobile app from your TestFlight invite.")
-                        step("2", "Join your Tailscale network (accept the shared DAX gateway).")
-                        step("3", "Scan this code with the Camera app, or open the shared link.")
+                        ForEach(Array(ConnectionMethod.current.allSteps.enumerated()), id: \.offset) { index, text in
+                            InviteStep(number: index + 1, text: text)
+                        }
+                        Text("Connecting with \(ConnectionMethod.current.title). Change this in People & Access.")
+                            .foregroundStyle(.secondary)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .font(.footnote)
                     .padding()
                     .background(DAXTheme.card, in: RoundedRectangle(cornerRadius: 14))
@@ -486,13 +552,6 @@ struct InviteView: View {
     private func formatted(_ code: String) -> String {
         code.count == 10 ? "\(code.prefix(5))-\(code.suffix(5))" : code
     }
-
-    private func step(_ number: String, _ text: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Text(number).font(.caption.bold()).frame(width: 20, height: 20).background(DAXTheme.accent.opacity(0.3), in: Circle())
-            Text(text)
-        }
-    }
 }
 
 struct QRCodeView: View {
@@ -511,5 +570,44 @@ struct QRCodeView: View {
         guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 10, y: 10)),
               let cg = CIContext().createCGImage(output, from: output.extent) else { return nil }
         return UIImage(cgImage: cg)
+    }
+}
+
+/// Someone asked for their data to be deleted (or was removed): it's kept for 180 days first.
+private struct DeletionSection: View {
+    @EnvironmentObject private var app: DAXAppState
+    @Binding var user: DAXUser
+    let deletion: DAXUser.DeletionRequest
+    @State private var reason = ""
+    @State private var confirmRestore = false
+
+    var body: some View {
+        Section {
+            LabeledContent("Requested", value: deletion.requestedAt.formatted(date: .abbreviated, time: .omitted))
+            LabeledContent(deletion.hold ? "Deletion" : "Deleted on",
+                           value: deletion.hold ? "On hold" : deletion.purgeAfter.formatted(date: .abbreviated, time: .omitted))
+            Toggle("Keep their data (hold)", isOn: Binding(
+                get: { user.deletion?.hold ?? false },
+                set: { on in Task { await app.setDeletionHold(on, reason: reason, for: user) ; sync() } }))
+            if user.deletion?.hold == true {
+                TextField("Reason, e.g. legal request", text: $reason)
+                    .onSubmit { Task { await app.setDeletionHold(true, reason: reason, for: user); sync() } }
+            }
+            Button("Restore \(user.firstName)") { confirmRestore = true }
+        } header: {
+            Text("Data deletion")
+        } footer: {
+            Text("Their access ended when they asked. Their inbox, lists, errands and presence are deleted 180 days later; the activity log keeps what happened without their name. A hold keeps everything until you lift it.")
+        }
+        .onAppear { reason = deletion.holdReason ?? "" }
+        .confirmationDialog("Restore \(user.firstName)?", isPresented: $confirmRestore, titleVisibility: .visible) {
+            Button("Restore") { Task { await app.cancelDeletion(for: user); sync() } }
+        } message: {
+            Text("Cancels the deletion. Their access stays off until you turn it back on and send a new invite.")
+        }
+    }
+
+    private func sync() {
+        if let fresh = app.people.first(where: { $0.id == user.id }) { user.deletion = fresh.deletion }
     }
 }

@@ -211,7 +211,9 @@ struct SentryDecisionView: View {
                     Toggle("Apply to all machines", isOn: $everywhere)
                     TextField("Note (optional), e.g. my backup drive", text: $note)
                 } footer: {
-                    Text("Approve: it's yours, no more alerts. Deny: it alerts every time it's plugged in, and is switched off on machines with blocking on.")
+                    Text(event.kind == "usb"
+                         ? "It's switched off until you decide. Approve: it switches on within a few seconds and won't alert again. Deny: it stays off, and alerts every time it's plugged in."
+                         : "Approve: no more alerts for this cable. Deny: it alerts every time it's connected.")
                 }
                 Section {
                     Button { decide("allow") } label: { Label("Approve", systemImage: "checkmark.shield.fill") }
@@ -325,10 +327,10 @@ struct SentryMachineView: View {
                         Text("Approves everything connected at the next report, then turns itself off. Use after adding hardware on purpose. Denied devices are never approved.")
                     }
                     Section {
-                        Toggle("Block unknown USB", isOn: Binding(get: { machine.enforce },
+                        Toggle("Keep new USB off until approved", isOn: Binding(get: { machine.enforce },
                                                                   set: { on in Task { await app.setSentry(machine, enforce: on) } }))
                     } footer: {
-                        Text("Switches off any USB device that isn't approved, as soon as it's plugged in. Denied devices are always switched off. Make sure your keyboard and mouse are approved first.")
+                        Text("On by default. A USB device you haven't approved stays off until you approve it from your phone; denied devices always stay off. Turn this off only if you need to plug something in and can't reach your phone.")
                     }
                     Section {
                         Button("Remove machine", role: .destructive) { confirmRemove = true }

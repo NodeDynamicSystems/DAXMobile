@@ -334,7 +334,46 @@ enum DemoMode {
         ]
     }
 
-    // MARK: Who's home & activity
+    static var sentry: SentryOverview {
+        let now = Date()
+        func m(_ id: String, _ name: String, _ platform: String, _ count: Int, online: Bool = true, enforce: Bool = false) -> SentryMachine {
+            SentryMachine(id: id, name: name, platform: platform, createdAt: now.addingTimeInterval(-30 * 86_400),
+                          lastSeen: now.addingTimeInterval(online ? -40 : -3 * 3600), learning: false,
+                          trustedCount: count, enforce: enforce, online: online)
+        }
+        func e(_ min: Double, _ machine: String, _ name: String, _ kind: String, _ action: String, _ id: String,
+               _ desc: String, trusted: Bool) -> SentryEventItem {
+            SentryEventItem(id: UUID().uuidString, machineId: machine, at: now.addingTimeInterval(-min * 60), kind: kind,
+                            action: action, deviceId: id, description: desc, trusted: trusted, machine: name)
+        }
+        let stick = e(3, "r720", "pve-r720", "usb", "added", "usb:0781:5567:4C530001", "SanDisk Cruzer Blade (port 1-1.2)", trusted: false)
+        return SentryOverview(
+            machines: [m("r740", "pve-r740", "Linux 6.8.12-pve", 6, enforce: true), m("r720", "pve-r720", "Linux 6.8.12-pve", 5),
+                       m("nuc", "pve-nuc", "Linux 6.8.12-pve", 3), m("laptop", "Work laptop", "Windows 10.0.26100", 9, online: false)],
+            unknown: [stick],
+            events: [stick,
+                     e(95, "r740", "pve-r740", "net", "link_down", "net:eno2", "Cable on eno2 (1000 Mb/s)", trusted: true),
+                     e(96, "r740", "pve-r740", "net", "link_up", "net:eno2", "Cable on eno2 (1000 Mb/s)", trusted: true),
+                     e(26 * 60, "laptop", "Work laptop", "usb", "added", "usb:1050:0407:YK", "YubiKey 5 NFC", trusted: true)])
+    }
+
+    static var sentryDevices: [SentryDeviceDecision] {
+        let now = Date()
+        func d(_ machine: String, _ name: String, _ id: String, _ kind: String, _ desc: String, _ decision: String, _ note: String? = nil) -> SentryDeviceDecision {
+            SentryDeviceDecision(machineId: machine, deviceId: id, kind: kind, description: desc, decision: decision, note: note,
+                                 decidedAt: now.addingTimeInterval(-10 * 86_400), machine: name)
+        }
+        return [
+            d("*", "All machines", "usb:0781:5581:DEAD", "usb", "SanDisk Ultra", "deny", "Found in the parking lot"),
+            d("*", "All machines", "usb:1050:0407:YK", "usb", "YubiKey 5 NFC", "allow", "My security key"),
+            d("r740", "pve-r740", "usb:413c:a001:port-1-1", "usb", "iDRAC virtual keyboard", "allow"),
+            d("r740", "pve-r740", "net:eno1", "net", "Cable on eno1", "allow"),
+            d("r740", "pve-r740", "net:eno2", "net", "Cable on eno2", "allow"),
+            d("laptop", "Work laptop", "usb:046d:c52b:R1", "usb", "Logitech Unifying receiver", "allow"),
+        ]
+    }
+
+        // MARK: Who's home & activity
 
     static var presence: [PresencePerson] {
         let now = Date()

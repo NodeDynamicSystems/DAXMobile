@@ -81,7 +81,7 @@ struct OpsResponse: Decodable {
 
 struct SystemsView: View {
     @EnvironmentObject var app: DAXAppState
-    @State private var segment = DemoMode.screen == "health" ? 2 : DemoMode.screen == "servers" ? 1 : 0
+    @State private var segment = DemoMode.screen == "sentry" ? 3 : DemoMode.screen == "health" ? 2 : DemoMode.screen == "servers" ? 1 : 0
     @State private var browsing: URL?
     @State private var editing = false
 
@@ -93,6 +93,7 @@ struct SystemsView: View {
                     Text("Links").tag(0)
                     Text("Servers").tag(1)
                     Text("Health").tag(2)
+                    if app.canSeeSentry { Text("Sentry").tag(3) }
                 }
                 .pickerStyle(.segmented)
 
@@ -103,6 +104,7 @@ struct SystemsView: View {
                 switch segment {
                 case 0: linksSection
                 case 1: serversSection
+                case 3: SentrySection()
                 default: healthSection
                 }
             }

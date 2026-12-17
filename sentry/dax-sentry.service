@@ -1,0 +1,17 @@
+[Unit]
+Description=DAX Sentry (reports USB devices and network links to DAX)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/bin/dax_sentry.py
+Restart=always
+RestartSec=5
+# Read-only view of the system is all it needs.
+ProtectSystem=strict
+ProtectHome=true
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

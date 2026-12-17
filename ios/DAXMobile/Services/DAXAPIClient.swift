@@ -135,6 +135,34 @@ final class DAXAPIClient {
         return try await send("POST", "/api/auth/owner-device", body: Body(deviceName: name))
     }
 
+    // Sentry
+    func sentry() async throws -> SentryOverview { try await get("/api/sentry") }
+    func sentryDevices() async throws -> SentryDevicesResponse { try await get("/api/sentry/devices") }
+    func enrollSentry(name: String) async throws -> SentryEnrollResponse {
+        struct Body: Encodable { let name: String }
+        return try await send("POST", "/api/sentry/machines", body: Body(name: name))
+    }
+    func removeSentry(id: String) async throws {
+        let _: EmptyResponse = try await send("DELETE", "/api/sentry/machines/\(id)", body: Optional<String>.none)
+    }
+    func setSentry(id: String, setting: String, on: Bool) async throws {
+        struct Body: Encodable { let learning: Bool }
+        let _: EmptyResponse = try await send("POST", "/api/sentry/machines/\(id)/\(setting)", body: Body(learning: on))
+    }
+    func decideSentry(machineID: String, deviceID: String, kind: String, decision: String,
+                      description: String?, note: String?) async throws {
+        struct Body: Encodable {
+            let machineId: String, deviceId: String, kind: String, decision: String
+            let description: String?, note: String?
+        }
+        let _: EmptyResponse = try await send("POST", "/api/sentry/devices", body: Body(
+            machineId: machineID, deviceId: deviceID, kind: kind, decision: decision, description: description, note: note))
+    }
+    func forgetSentry(machineID: String, deviceID: String) async throws {
+        let path = "/api/sentry/devices/\(machineID)/" + (deviceID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? deviceID)
+        let _: EmptyResponse = try await send("DELETE", path, body: Optional<String>.none)
+    }
+
     func devices() async throws -> DevicesResponse { try await get("/api/devices") }
     func signOutDevice(id: String) async throws {
         let _: EmptyResponse = try await send("DELETE", "/api/devices/\(id)", body: Optional<String>.none)

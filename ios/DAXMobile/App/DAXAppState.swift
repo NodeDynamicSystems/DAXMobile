@@ -839,6 +839,105 @@ final class DAXAppState: ObservableObject {
         }
     }
 
+    // MARK: Sentry
+
+    @Published var sentry: SentryOverview?
+    @Published var sentryDevices: [SentryDeviceDecision] = []
+    @Published var sentryError: String?
+
+    var canSeeSentry: Bool {
+        if actingAsOwner { return true }
+        return actingUser?.role == .admin
+    }
+
+    var gatewayAddress: String { config?.baseURL.absoluteString ?? "https://YOUR-GATEWAY" }
+
+    func loadSentry() async {
+        if DemoMode.isOn { if sentry == nil { sentry = DemoMode.sentry }; return }
+        if let client, let overview = try? await client.sentry() { sentry = overview }
+    }
+
+    func loadSentryDevices() async {
+        if DemoMode.isOn { if sentryDevices.isEmpty { sentryDevices = DemoMode.sentryDevices }; return }
+        if let client, let list = try? await client.sentryDevices().devices { sentryDevices = list }
+    }
+
+    func decideSentryDevice(machineID: String, deviceID: String, kind: String, description: String?,
+                            decision: String, note: String) async -> Bool {
+        let note = note.trimmingCharacters(in: .whitespaces)
+        if DemoMode.isOn {
+            let name = machineID == "*" ? "All machines" : sentry?.machines.first { $0.id == machineID }?.name
+            sentryDevices.removeAll { $0.machineId == machineID && $0.deviceId == deviceID }
+            sentryDevices.insert(SentryDeviceDecision(machineId: machineID, deviceId: deviceID, kind: kind, description: description,
+                                                      decision: decision, note: note.isEmpty ? nil : note, decidedAt: Date(), machine: name), at: 0)
+            if decision == "allow", let overview = sentry {
+                sentry = SentryOverview(machines: overview.machines,
+                                        unknown: overview.unknown.filter { $0.deviceId != deviceID }, events: overview.events)
+            }
+            return true
+        }
+        guard let client else { return false }
+        do {
+            try await client.decideSentry(machineID: machineID, deviceID: deviceID, kind: kind, decision: decision,
+                                          description: description, note: note.isEmpty ? nil : note)
+            await loadSentry(); await loadSentryDevices()
+            return true
+        } catch {
+            sentryError = error.localizedDescription
+            return false
+        }
+    }
+
+    func forgetSentryDevice(_ device: SentryDeviceDecision) async {
+        if DemoMode.isOn { sentryDevices.removeAll { $0.id == device.id }; return }
+        guard let client else { return }
+        try? await client.forgetSentry(machineID: device.machineId, deviceID: device.deviceId)
+        await loadSentryDevices()
+    }
+
+    func setSentry(_ machine: SentryMachine, learning: Bool? = nil, enforce: Bool? = nil) async {
+        if !DemoMode.isOn, let client {
+            if let learning { try? await client.setSentry(id: machine.id, setting: "learn", on: learning) }
+            if let enforce { try? await client.setSentry(id: machine.id, setting: "enforce", on: enforce) }
+            await loadSentry()
+            return
+        }
+        guard let overview = sentry, let i = overview.machines.firstIndex(where: { $0.id == machine.id }) else { return }
+        var machines = overview.machines
+        if let learning { machines[i].learning = learning }
+        if let enforce { machines[i].enforce = enforce }
+        sentry = SentryOverview(machines: machines, unknown: overview.unknown, events: overview.events)
+    }
+
+    func removeSentryMachine(_ machine: SentryMachine) async -> Bool {
+        guard case .success = await BiometricAuth.authenticate(reason: "Remove \(machine.name) from Sentry") else { return false }
+        if !DemoMode.isOn, let client {
+            guard (try? await client.removeSentry(id: machine.id)) != nil else { return false }
+            await loadSentry()
+            return true
+        }
+        if let overview = sentry {
+            sentry = SentryOverview(machines: overview.machines.filter { $0.id != machine.id },
+                                    unknown: overview.unknown, events: overview.events)
+        }
+        return true
+    }
+
+    func enrollSentryMachine(_ name: String) async throws -> SentryEnrollResponse {
+        if DemoMode.isOn {
+            let machine = SentryMachine(id: UUID().uuidString, name: name, platform: nil, createdAt: Date(), lastSeen: nil,
+                                        learning: true, trustedCount: 0, enforce: false, online: false)
+            if let overview = sentry {
+                sentry = SentryOverview(machines: overview.machines + [machine], unknown: overview.unknown, events: overview.events)
+            }
+            return SentryEnrollResponse(machine: machine, key: "sentry_DEMO-not-a-real-key")
+        }
+        guard let client else { throw DAXAPIError.invalidResponse }
+        let result = try await client.enrollSentry(name: name)
+        await loadSentry()
+        return result
+    }
+
     // MARK: Signed-in devices
 
     @Published var devices: [SignedInDevice] = []

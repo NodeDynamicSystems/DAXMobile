@@ -81,6 +81,12 @@ The master key lives in one place: the `.env` file next to `docker-compose.yml` 
 - **Lost phone:** from another signed-in device, Settings › Signed-in devices › Sign out. Or on the server: `docker compose exec gateway python -m app.admin devices`, then `... app.admin signout <id>`, or `... app.admin signout-owner` to sign out every owner device. An admin you've given "Can sign out my devices in an emergency" can also do it from their phone, and you're alerted.
 - **Key leaked?** `docker compose exec gateway python -m app.admin new-master-key`, put the new key in `.env`, then `docker compose up -d`. Devices that already have their own key keep working.
 
+### DAX Sentry (unknown USB devices and network cables)
+
+Install the agent from `sentry/` on each server, computer and laptop (see `sentry/README.md`). Unknown
+or denied devices raise a critical alert; an agent that stops reporting for 5 minutes does too. Keep the
+device database in Systems › Sentry. Optional per-machine blocking switches off unapproved USB devices.
+
 ### Backups
 
 Every night at `BACKUP_TIME` the gateway writes `dax-gateway-YYYYMMDD-HHMMSS.tar.gz` to `/backups` (keeps `BACKUP_KEEP`), and raises an alert if it fails. The owner can also run one from Systems › Health. To restore: stop the container, extract a backup into the `dax-data` volume, start it again.

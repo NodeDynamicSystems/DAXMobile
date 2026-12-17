@@ -69,6 +69,7 @@ shot 22-leaving      -DAXScreen leaving
 shot 23-connect      -DAXScreen connect
 shot 24-jordan-people -DAXScreen people -DAXViewAs jordan
 shot 25-devices      -DAXScreen devices
+shot 26-sentry       -DAXTab 4 -DAXScreen sentry
 shot 18-permissions  -DAXScreen permissions
 shot 19-pairing      -DAXScreen pairing
 

@@ -9,7 +9,7 @@ import time
 import uuid
 from typing import Any, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
@@ -17,6 +17,7 @@ from . import config
 from .accounts import EMERGENCY_SIGNOUT, MANAGE_PEOPLE, OWNER_ID, Accounts, allows, is_owner, public_user, within_schedule
 from .activity import ActivityLog, Presence
 from .backups import Backups
+from .sentry import Sentry
 from .errands import ERRAND_TOOLS, PLACE_NAMES, Errands, decision_prompt, make_errand_tools, parse_decision
 from .alerts import AlertStore
 from .extras import DashboardFeeds, FrigateClient, Inbox, load_links
@@ -325,6 +326,7 @@ errands = Errands(settings)
 tools.update(make_errand_tools(errands, lambda: me()["id"]))
 specs += ERRAND_TOOLS
 backups = Backups(settings.data_dir, settings.backup_dir, settings.backup_keep)
+sentry = Sentry(settings)
 if frigate.enabled:
     tools["list_camera_detections"] = tool_camera_detections
     specs += CAMERA_TOOLS
@@ -685,6 +687,191 @@ async def sign_out_user(user_id: str) -> dict:
     removed = accounts.revoke_devices(user_id)
     audit("Signed out everywhere", _name(accounts.get(user_id) or {}))
     return {"devices_removed": removed}
+
+
+# ---------- DAX Sentry: unknown USB devices and network links ----------
+
+def require_admin() -> None:
+    if me().get("role") not in ("owner", "admin"):
+        raise HTTPException(status_code=403, detail="Only the owner or an admin can do this.")
+
+
+class SentryDevice(BaseModel):
+    kind: str = Field(pattern="^(usb|net)$")
+    id: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=200)
+
+
+class SentryEvent(SentryDevice):
+    action: str = Field(pattern="^(added|removed|link_up|link_down)$")
+
+
+class SentryReport(BaseModel):
+    platform: Optional[str] = Field(default=None, max_length=40)
+    inventory: Optional[list[SentryDevice]] = Field(default=None, max_length=500)
+    events: list[SentryEvent] = Field(default_factory=list, max_length=200)
+
+
+async def _sentry_unknown(machine: dict, kind: str, device_id: str, description: str, action: str) -> None:
+    sentry.record(machine["id"], kind, action, device_id, description, trusted=False)
+    what = "USB device" if kind == "usb" else "network connection"
+    denied = sentry.decision(machine["id"], device_id) == "deny"
+    title = f"{'Denied' if denied else 'Unknown'} {what} on {machine['name']}"
+    await alerts.raise_alert("critical", title, f"{description or device_id}. If this wasn't you, check "
+                             f"{machine['name']} now. You can trust it in Systems › Sentry.", "DAX Sentry",
+                             dedupe_key=f"sentry:{machine['id']}:{device_id}")
+    activity.add(None, "DAX Sentry", "Spotted an unknown " + what + " on", machine["name"], description, "Sentry")
+
+
+@app.post("/api/sentry/report")
+async def sentry_report(body: SentryReport, x_sentry_key: Optional[str] = Header(default=None)) -> dict:
+    """Agents report here with their own key (X-Sentry-Key): an inventory on start and every
+    minute (also the heartbeat), and events as they happen."""
+    machine = sentry.machine_for_key(x_sentry_key or "")
+    if machine is None:
+        raise HTTPException(status_code=401, detail="unknown sentry key")
+    if sentry.seen(machine["id"], body.platform):
+        alerts.resolve(f"sentry-silent:{machine['id']}")
+        await alerts.raise_alert("info", f"Sentry on {machine['name']} is reporting again", "", "DAX Sentry")
+
+    if body.inventory is not None and machine["learning"]:
+        for d in body.inventory:
+            if sentry.decision(machine["id"], d.id) is None:      # learning never overrides a deny
+                sentry.trust(machine["id"], d.id, d.kind, d.description)
+        sentry.set_learning(machine["id"], False)
+        activity.add(None, "DAX Sentry", f"Learned {len(body.inventory)} devices on", machine["name"], None, "Sentry")
+        # Carry on: anything denied that was plugged in during learning still alerts below.
+
+    flagged = {(e["machine_id"], e["device_id"]) for e in sentry.unknown_present()}
+    for event in body.events:
+        trusted = sentry.is_trusted(machine["id"], event.id)
+        if event.action in ("added", "link_up") and not trusted:
+            await _sentry_unknown(machine, event.kind, event.id, event.description, event.action)
+            flagged.add((machine["id"], event.id))
+        else:
+            sentry.record(machine["id"], event.kind, event.action, event.id, event.description, trusted)
+            if not trusted and event.action in ("removed", "link_down"):
+                flagged.discard((machine["id"], event.id))
+                await alerts.push(f"Unknown device removed from {machine['name']}", event.description or event.id)
+    # Anything untrusted that's present but was never reported (e.g. plugged in while the agent was down).
+    for d in body.inventory or []:
+        if (machine["id"], d.id) not in flagged and not sentry.is_trusted(machine["id"], d.id):
+            await _sentry_unknown(machine, d.kind, d.id, d.description, "added" if d.kind == "usb" else "link_up")
+    present = [(e.kind, e.id) for e in body.events if e.action == "added"] + [(d.kind, d.id) for d in body.inventory or []]
+    return {"ok": True, "block": sentry.to_block(machine["id"], present)}
+
+
+@app.get("/api/sentry", dependencies=[Depends(require_token)])
+async def sentry_overview() -> dict:
+    require_admin()
+    names = {m["id"]: m["name"] for m in sentry.machines()}
+    events = [e | {"machine": names.get(e["machine_id"], "?")} for e in sentry.events(60)]
+    unknown = [e | {"machine": names.get(e["machine_id"], "?")} for e in sentry.unknown_present()]
+    return {"machines": sentry.machines(), "unknown": unknown, "events": events}
+
+
+class EnrollIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+
+
+@app.post("/api/sentry/machines", dependencies=[Depends(require_token)])
+async def sentry_enroll(body: EnrollIn) -> dict:
+    require_owner()
+    machine, key = sentry.enroll(body.name)
+    audit("Added a Sentry machine", machine["name"])
+    return {"machine": machine, "key": key}
+
+
+@app.delete("/api/sentry/machines/{machine_id}", dependencies=[Depends(require_token)])
+async def sentry_remove(machine_id: str) -> dict:
+    require_owner()
+    machine = sentry.machine(machine_id)
+    if not machine or not sentry.remove(machine_id):
+        raise HTTPException(status_code=404, detail="No such machine.")
+    audit("Removed a Sentry machine", machine["name"])
+    return {"ok": True}
+
+
+class LearnIn(BaseModel):
+    learning: bool
+
+
+@app.post("/api/sentry/machines/{machine_id}/learn", dependencies=[Depends(require_token)])
+async def sentry_learn(machine_id: str, body: LearnIn) -> dict:
+    """Learning mode trusts everything connected at the machine's next report (e.g. after new hardware)."""
+    require_owner()
+    machine = sentry.machine(machine_id)
+    if not machine:
+        raise HTTPException(status_code=404, detail="No such machine.")
+    sentry.set_learning(machine_id, body.learning)
+    audit("Turned on Sentry learning for" if body.learning else "Turned off Sentry learning for", machine["name"])
+    return sentry.machine(machine_id)
+
+
+@app.post("/api/sentry/machines/{machine_id}/enforce", dependencies=[Depends(require_token)])
+async def sentry_enforce(machine_id: str, body: LearnIn) -> dict:
+    """With enforcement on, the agent switches off USB devices that aren't approved (denied ones always)."""
+    require_owner()
+    machine = sentry.machine(machine_id)
+    if not machine:
+        raise HTTPException(status_code=404, detail="No such machine.")
+    sentry.set_enforce(machine_id, body.learning)
+    audit("Turned on USB blocking for" if body.learning else "Turned off USB blocking for", machine["name"])
+    return sentry.machine(machine_id)
+
+
+@app.get("/api/sentry/devices", dependencies=[Depends(require_token)])
+async def sentry_devices() -> dict:
+    """The device database: every approved and denied device."""
+    require_admin()
+    names = {m["id"]: m["name"] for m in sentry.machines()} | {Sentry.ANY: "All machines"}
+    return {"devices": [d | {"machine": names.get(d["machine_id"], "?")} for d in sentry.database()]}
+
+
+class DecisionIn(BaseModel):
+    machine_id: str                     # a machine id, or "*" for every machine
+    device_id: str = Field(min_length=1, max_length=200)
+    kind: str = Field(pattern="^(usb|net)$")
+    decision: str = Field(pattern="^(allow|deny)$")
+    description: Optional[str] = Field(default=None, max_length=200)
+    note: Optional[str] = Field(default=None, max_length=200)
+
+
+@app.post("/api/sentry/devices", dependencies=[Depends(require_token)])
+async def sentry_decide(body: DecisionIn) -> dict:
+    """Approve or deny a device, on one machine or on all of them."""
+    require_owner()
+    if body.machine_id != Sentry.ANY and not sentry.machine(body.machine_id):
+        raise HTTPException(status_code=404, detail="No such machine.")
+    sentry.decide(body.machine_id, body.device_id, body.kind, body.description, body.decision, body.note)
+    if body.decision == "allow":
+        if body.machine_id == Sentry.ANY:
+            for m in sentry.machines():
+                alerts.resolve(f"sentry:{m['id']}:{body.device_id}")
+        else:
+            alerts.resolve(f"sentry:{body.machine_id}:{body.device_id}")
+    where = "all machines" if body.machine_id == Sentry.ANY else sentry.machine(body.machine_id)["name"]
+    audit(("Approved" if body.decision == "allow" else "Denied") + " a device on", where, body.description)
+    return {"ok": True}
+
+
+@app.delete("/api/sentry/devices/{machine_id}/{device_id:path}", dependencies=[Depends(require_token)])
+async def sentry_forget(machine_id: str, device_id: str) -> dict:
+    """Remove a decision; the device counts as unknown again."""
+    require_owner()
+    if not sentry.forget(machine_id, device_id):
+        raise HTTPException(status_code=404, detail="No decision for that device.")
+    audit("Removed a device decision", device_id)
+    return {"ok": True}
+
+
+async def _sentry_watch_loop() -> None:
+    while True:
+        await asyncio.sleep(60)
+        for machine in sentry.newly_silent():
+            await alerts.raise_alert("critical", f"Sentry on {machine['name']} stopped reporting",
+                                     "The machine may be off, offline, or someone stopped its Sentry agent.",
+                                     "DAX Sentry", dedupe_key=f"sentry-silent:{machine['id']}")
 
 
 # ---------- Signed-in devices ----------
@@ -1162,6 +1349,7 @@ async def _briefing_loop() -> None:
 async def _start_background() -> None:
     if settings.briefing_time.strip().lower() not in ("", "off", "none"):
         asyncio.create_task(_briefing_loop())
+    asyncio.create_task(_sentry_watch_loop())
     if backups.enabled and settings.backup_time.strip().lower() not in ("", "off", "none"):
         asyncio.create_task(_backup_loop())
 
